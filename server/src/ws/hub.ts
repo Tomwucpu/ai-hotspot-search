@@ -1,0 +1,94 @@
+import type { WSContext } from 'hono/ws'
+
+/** server → client 消息。与 PLAN 第五节的协议一致。 */
+export type ServerMessage =
+  | { type: 'search:partial'; requestId: string; sourceId: string; count: number; results: unknown[] }
+  | { type: 'search:ranked'; requestId: string; runId: number; results: unknown[] }
+  | { type: 'search:summary'; requestId: string; delta: string }
+  | { type: 'search:done'; requestId: string; runId: number; stats: unknown }
+  | { type: 'search:error'; requestId: string; message: string }
+  | { type: 'provider:status'; sourceId: string; status: string; detail?: string }
+  | { type: 'keyword:update'; keywordId: number; keywordText: string; newCount: number; topItems: unknown[] }
+  | { type: 'pong'; t: number }
+
+export type ClientMessage =
+  | { type: 'search'; requestId: string; q: string; providers?: string[] }
+  | { type: 'cancel'; requestId: string }
+  | { type: 'ping' }
+
+interface Conn {
+  ws: WSContext
+  alive: boolean
+  /** 该连接进行中的查询 → AbortController，支持 cancel */
+  inflight: Map<string, AbortController>
+  lastSeenAt: number
+}
+
+/**
+ * WS 连接中心。
+ * 保持极简：M1 单人自用，无需按用户路由；广播即可。
+ * 多用户时在 Conn 上加 userId 并在 broadcast 里过滤。
+ */
+class WsHub {
+  private conns = new Set<Conn>()
+
+  add(ws: WSContext): Conn {
+    const conn: Conn = { ws, alive: true, inflight: new Map(), lastSeenAt: Date.now() }
+    this.conns.add(conn)
+    return conn
+  }
+
+  remove(conn: Conn): void {
+    // 连接断开时取消它发起的所有查询，否则抓取会继续跑完并白白消耗配额
+    for (const ctrl of conn.inflight.values()) ctrl.abort()
+    conn.inflight.clear()
+    this.conns.delete(conn)
+  }
+
+  send(conn: Conn, msg: ServerMessage): void {
+    try {
+      conn.ws.send(JSON.stringify(msg))
+    } catch {
+      /* 连接已断，交给 close 回调清理 */
+    }
+  }
+
+  broadcast(msg: ServerMessage): void {
+    const payload = JSON.stringify(msg)
+    for (const c of this.conns) {
+      try {
+        c.ws.send(payload)
+      } catch {
+        /* 同上 */
+      }
+    }
+  }
+
+  get size(): number {
+    return this.conns.size
+  }
+
+  /** 30s 心跳：标记为未存活，下一轮仍未回 pong 就断开 */
+  heartbeat(): void {
+    for (const c of [...this.conns]) {
+      if (!c.alive) {
+        try {
+          c.ws.close(1001, 'heartbeat timeout')
+        } catch {
+          /* ignore */
+        }
+        this.remove(c)
+        continue
+      }
+      c.alive = false
+      try {
+        c.ws.send(JSON.stringify({ type: 'ping', t: Date.now() }))
+      } catch {
+        this.remove(c)
+      }
+    }
+  }
+}
+
+export const hub = new WsHub()
+export type { Conn }

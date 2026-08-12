@@ -1,0 +1,244 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/LQYOjjvEPf31iedV+D6ZFd4h9wQ</id>
+  <title>arXiv Query: search_query=all:sora&amp;id_list=&amp;start=0&amp;max_results=8</title>
+  <updated>2026-08-11T10:04:46Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:sora&amp;start=0&amp;max_results=8&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>8</opensearch:itemsPerPage>
+  <opensearch:totalResults>241</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2608.03766v1</id>
+    <title>A Fitting criterion for quasi-Gorenstein local rings</title>
+    <updated>2026-08-04T14:53:35Z</updated>
+    <link href="https://arxiv.org/abs/2608.03766v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2608.03766v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Let $(R,\mathfrak m)$ be a Noetherian local ring admitting a canonical module $ω_R$. We prove that $R$ is quasi-Gorenstein if and only if $\operatorname{Fitt}_1^R(ω_R)\congω_R$. When $R$ is Cohen-Macaulay, the same condition characterizes the Gorenstein property, confirming an expectation of Eisenbud, Ficarra, Herzog, and Moradi and extending their result for canonical ideals in local Cohen--Macaulay domains of type at most two.</summary>
+    <category term="math.AC" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-08-04T14:53:35Z</published>
+    <arxiv:comment>4 pages, comments are welcome</arxiv:comment>
+    <arxiv:primary_category term="math.AC"/>
+    <author>
+      <name>Sora Miyashita</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2608.07569v1</id>
+    <title>Latent-Frequency Validity: Fast Spectral Editing with Screened Video-VAE Transfer Operators</title>
+    <updated>2026-08-04T00:14:54Z</updated>
+    <link href="https://arxiv.org/abs/2608.07569v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2608.07569v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Direct spectral editing in video-VAE latents can control noise, flicker, smoothness, and frequency content without a decode--filter--reencode pass. However, video VAEs may redistribute pixel-space frequency bands across latent channels, and latent edits can disrupt VAE round-trip dynamics. We introduce \emph{latent-frequency validity} (LFV), which learns a compact VAE-specific spectral response and deploys it only when it improves decoded-target fidelity without worsening round-trip drift. LFV follows a validation-selected path from a diagonal per-frequency calibrator (C1) to full channel mixing (CM), making cross-channel capacity a controllable per-edit resource. Across 544 VAE--edit cells spanning six spectral families, LFV emits 423 cheap operators: 277 are handled by C1, while 146 (34.5\% of emitted operators) require channel mixing. On the primary 120-cell radial sweep, 99/100 emitted operators pass source-video-grouped held-out evaluation. Across five additional filter families, all 323 emitted operators pass held-out evaluation. Fully frozen OpenVid-fitted operators, including the validation-selected path coefficient, pass all 20 tested CogVideoX and HunyuanVideo generated-domain cells without adaptation. The selected response matches direct latent-filter latency and is about $3\times$ faster than pixel filter--reencode. The resulting maps reveal distinct VAE regimes, including strongly channel-coupled CogVideoX responses and a sharp Open-Sora high-band stability frontier.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-08-04T00:14:54Z</published>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Bowen Xue</name>
+    </author>
+    <author>
+      <name>Jiafeng Xiong</name>
+    </author>
+    <author>
+      <name>Xin Quan</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2607.23009v1</id>
+    <title>Recycling computational processes of dynamic programming for combinatorial optimization problems: a reservoir computing approach</title>
+    <updated>2026-07-25T02:54:32Z</updated>
+    <link href="https://arxiv.org/abs/2607.23009v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.23009v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Reusing previously computed results is a long-standing principle for reducing computational cost, but such reuse has largely been confined to a single problem's computation. Sharing computational processes across multiple simultaneously solved problems remains possible in principle, yet designing algorithms that exploit nontrivial cross-task relationships is difficult to do manually. Here, we use machine learning to discover such algorithms automatically. Specifically, based on reservoir computing, we propose a method that uses computation results recorded by dynamic programming for combinatorial optimization problems as features for linear regression, leveraging them to assist other combinatorial optimization computations. We validate the approach on the traveling salesman and subset sum problems. Multiplexing the dynamic programming process improves approximation accuracy over generic features and reduces computation time compared with independent solutions. These results suggest a new form of computation, distinct from conventional computational design, in which multiple processes efficiently share and recycle intermediate results and states.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-07-25T02:54:32Z</published>
+    <arxiv:comment>20 pages</arxiv:comment>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name>Sora Todaka</name>
+    </author>
+    <author>
+      <name>Akihiro Yamamoto</name>
+    </author>
+    <author>
+      <name>Nozomi Akashi</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2607.17279v1</id>
+    <title>Between Safe Boundaries: Exploiting Temporal Consistency for Jailbreaking Text-To-Video Generation Models</title>
+    <updated>2026-07-19T14:52:31Z</updated>
+    <link href="https://arxiv.org/abs/2607.17279v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.17279v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Recently, text-to-video (T2V) models have been widely deployed, sparking growing concerns over their robustness against jailbreak attacks. Existing jailbreak methods, mostly adapted from text-to-image attacks, suffer notable drawbacks when applied to T2V systems. They fail to fully leverage temporal consistency, an inherent characteristic of video generation. Besides, these methods demand heavy video query optimization, which is infeasible in practical black-box scenarios. Their adversarial prompt search is also driven by heuristic local signals, lacking principled structured exploration strategies. To tackle these limitations, we propose BSB, a structured, query-efficient jailbreak framework for T2V models. BSB harnesses temporal consistency by encoding harmful intent as the transition between two individually harmless boundary states. Under this paradigm, the attack targets boundary-state pairs whose interpolation tends to produce unsafe intermediate frames during video generation. Directly evaluating all candidate pairs within the video space incurs prohibitive computation cost. Instead, BSB conducts Monte Carlo Tree Search (MCTS) in a cheaper textual proxy space and regularly calibrates search outcomes with sparse video-level evaluations. We conduct comprehensive experiments on mainstream commercial T2V models including Veo 3.1, Sora 2, Seedance and Kling v1. Results show BSB surpasses all existing jailbreak baselines, delivering an average 18.6% relative gain in attack success rate over the strongest competitor across evaluated models. Our findings identify temporal consistency as an understudied yet vital attack surface for T2V models and verify that structured search facilitates effective vulnerability discovery under constrained query budgets.</summary>
+    <category term="cs.CR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.MM" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-07-19T14:52:31Z</published>
+    <arxiv:primary_category term="cs.CR"/>
+    <author>
+      <name>Xingkai Peng</name>
+    </author>
+    <author>
+      <name>Jun Jiang</name>
+    </author>
+    <author>
+      <name>Jiayang Liu</name>
+    </author>
+    <author>
+      <name>Kejiang Chen</name>
+    </author>
+    <author>
+      <name>Weiming Zhang</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2607.10781v1</id>
+    <title>Is Energy Guidance All You Need? Training-Free Norm Injection for Driving World Models</title>
+    <updated>2026-07-12T14:17:42Z</updated>
+    <link href="https://arxiv.org/abs/2607.10781v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.10781v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Driving world models built on large video-diffusion backbones generate realistic scenes but are hard to control: enforcing a traffic norm typically means retraining the backbone or conditioning it on hand-built layouts. We ask whether controllability requires training at all. Our experiment shows that a rectified-flow driving world model, which jointly generates future video and a planned ego trajectory, can have its planned trajectory steered entirely at sampling time by differentiable energy functions that encode driving norms, without knowledge-specific retraining of the diffusion backbone. Concretely, we demonstrate that a world model built on Open-Sora 2.0 MM-DiT backbone can be steered to brake at a counterfactual target by injecting energy guidance at sampling time. However, we find that the generated video does not yet follow the steered trajectory through the backbone's joint self-attention and identify the cross-stream coupling as a crucial requirement for end-to-end-controllable rollouts.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.RO" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-07-12T14:17:42Z</published>
+    <arxiv:comment>Accepted to Robotics: Science and Systems 2026 Robot World Models Workshop</arxiv:comment>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Xiyan Su</name>
+    </author>
+    <author>
+      <name>Frank Diermeyer</name>
+    </author>
+    <author>
+      <name>Markus Lienkamp</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2606.30413v1</id>
+    <title>Sloshing Motions in Abell 3571 Revealed by XRISM/Resolve Velocity Mapping</title>
+    <updated>2026-06-29T15:00:27Z</updated>
+    <link href="https://arxiv.org/abs/2606.30413v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2606.30413v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Minor mergers can induce sloshing motions in the intracluster medium, leaving characteristic signatures in the thermodynamic structure and gas kinematics of cluster cores. Abell 3571 is an X-ray-bright, apparently relaxed cluster at $z \sim 0.04$. We observed the central $\sim 300$ kpc region of Abell 3571 with four partially overlapping XRISM Resolve pointings, covering three contiguous Resolve fields to the north, south and east with a total exposure time of approximately 575 ks. The velocity dispersions are subsonic and are at the level of $\sim 100$--$150 \, \mathrm{km~ \, s^{-1}}$ across most regions. The cooler region associated with the northern surface-brightness excess is blueshifted by up to $\sim -60 \, \mathrm{km \, s^{-1}}$ relative to the brightest cluster galaxy (BCG), while the hotter region in the southern and eastern surface-brightness deficit regions is redshifted by up to $\sim 170 \, \mathrm{km \, s^{-1}}$. Numerical simulations suggest that this large-scale thermodynamic and kinematic asymmetry is broadly consistent with early-phase sloshing induced by an off-axis minor merger. Abell 3572, an X-ray-faint gas-poor cluster located 1.6 Mpc to the south, is a promising candidate for the perturber. Given the lack of clear signatures of prominent AGN feedback in Abell 3571, these results suggest that sloshing-driven gas redistribution may contribute to delaying the re-establishment of a strong cool core in Abell 3571.</summary>
+    <category term="astro-ph.HE" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-06-29T15:00:27Z</published>
+    <arxiv:comment>Submitted to AAS Journal. 10 pages, 4 figures</arxiv:comment>
+    <arxiv:primary_category term="astro-ph.HE"/>
+    <author>
+      <name>Itsuki Aihara</name>
+    </author>
+    <author>
+      <name>Congyao Zhang</name>
+    </author>
+    <author>
+      <name>Sora Nakajima</name>
+    </author>
+    <author>
+      <name>Kyoko Matsushita</name>
+    </author>
+    <author>
+      <name>Hannah McCall</name>
+    </author>
+    <author>
+      <name>Irina Zhuravleva</name>
+    </author>
+    <author>
+      <name>Shogo B. Kobayashi</name>
+    </author>
+    <author>
+      <name>Kotaro Fukushima</name>
+    </author>
+    <author>
+      <name>William R. Forman</name>
+    </author>
+    <author>
+      <name>Christine Jones</name>
+    </author>
+    <author>
+      <name>Annie Heinrich</name>
+    </author>
+    <author>
+      <name>Daniele Rogantini</name>
+    </author>
+    <author>
+      <name>Kosuke Sato</name>
+    </author>
+    <author>
+      <name>Kazunori Suda</name>
+    </author>
+    <author>
+      <name>Ildar Khabibullin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2606.26795v2</id>
+    <title>NaviCache: Test-Time Self-Calibration Caching for Video Generation</title>
+    <updated>2026-07-11T04:51:44Z</updated>
+    <link href="https://arxiv.org/abs/2606.26795v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2606.26795v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Video Diffusion Models (VDMs) is constrained by immense computational costs. While offline calibration-based acceleration suffers from calibration data dependency, prohibitive calibration duration, and susceptibility to distribution shifts, offline calibration-free methods eliminate these hurdles. However, since they rely on instantaneous zero-order approximations where the mapping between input and output differences varies in real-time, they are susceptible to observational noise and ignore the intrinsic momentum within the diffusion trajectory. In this paper, we propose NaviCache, a plug-and-play test-time self-calibration method re-conceptualizing feature evolution as an Inertial Navigation System (INS) problem. NaviCache bridges the fundamental domain gap and the non-stationary nature of diffusion by modeling the relative coupling between input and output variations. We introduce a dual-state estimation architecture that adaptively tracks the feature change ratio and its latent drift, initialized via a specialized Initial Alignment phase. By integrating a time-dependent noise schedule with an uncertainty-aware Measurement Update mechanism, NaviCache provides a theoretically grounded mechanism for error-bounded computation skipping. Extensive experiments on the HunyuanVideo, Wan, and Open-Sora series demonstrate that NaviCache exhibits more accurate error judgment for computation skipping and achieves outstanding comprehensive performance.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.MM" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-06-25T09:28:12Z</published>
+    <arxiv:comment>Published at ICML 2026: Proceedings of the 43rd International Conference on Machine Learning, Seoul, South Korea. PMLR 306, 2026</arxiv:comment>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Zheqi Lv</name>
+    </author>
+    <author>
+      <name>Zhibo Zhu</name>
+    </author>
+    <author>
+      <name>Jinke Wang</name>
+    </author>
+    <author>
+      <name>Qi Tian</name>
+    </author>
+    <author>
+      <name>Shengyu Zhang</name>
+    </author>
+    <author>
+      <name>Zhengyu Chen</name>
+    </author>
+    <author>
+      <name>Chengxi Zang</name>
+    </author>
+    <author>
+      <name>Zhou Zhao</name>
+    </author>
+    <author>
+      <name>Fei Wu</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2606.25306v1</id>
+    <title>Physics Question Scene Graph: Fine-grained Evaluation of Physical Plausibility in Text-to-Video Generation</title>
+    <updated>2026-06-24T02:12:54Z</updated>
+    <link href="https://arxiv.org/abs/2606.25306v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2606.25306v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Video generation models are increasingly capable of producing realistic videos, but they still struggle to generate videos that follow basic physical laws. Compounding this is a lack of reliable granular evaluation methods for localizing and specifying physical law violations in videos. We address this by introducing Physics Question Scene Graph (PQSG), a hierarchical question-based evaluation pipeline. PQSG evaluates generated videos by checking their faithfulness to a prompt across objects, actions, and adherence to physical laws using a graph-based hierarchy of questions generated by a vision-language model (VLM), guided by high-quality in-context examples. By representing questions as a graph, PQSG introduces logical dependencies within questions, ensuring that each query is contextually valid. Moreover, PQSG provides granular assessments of which qualities of the video violate physical plausibility constraints. We validate PQSG by creating FinePhyEval, a dataset with physics-based prompts and corresponding generated videos from diverse state-of-the-art video generation models (Sora 2, Veo 3, and Wan 2.1), with each video annotated across multiple categories by humans. Using FinePhyEval, we measure the correlation between PQSG's fine-grained scores and human judgments, showing higher overall correlations than prior work. We also find that PQSG ranks closed-source models higher than Wan 2.1 on physical realism. Lastly, we show that the annotations we provide in FinePhyEval can also be used for subtask evaluation: we benchmark two strong VLMs on generating and answering questions, finding that while models can create human-like questions, they still fall short of human performance in answering them.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-06-24T02:12:54Z</published>
+    <arxiv:comment>ECCV 2026. Code and data: https://github.com/atinpothiraj/pqsg</arxiv:comment>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Atin Pothiraj</name>
+    </author>
+    <author>
+      <name>Jaemin Cho</name>
+    </author>
+    <author>
+      <name>Yue Zhang</name>
+    </author>
+    <author>
+      <name>Elias Stengel-Eskin</name>
+    </author>
+    <author>
+      <name>Mohit Bansal</name>
+    </author>
+  </entry>
+</feed>

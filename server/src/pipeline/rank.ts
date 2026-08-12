@@ -1,0 +1,228 @@
+import { config } from '../config.js'
+import { providerMap } from '../providers/index.js'
+import type { RawResult } from '../providers/types.js'
+import { hashUrl, jaccard, normalizeUrl, titleFingerprint, trigrams, toHalfWidth } from '../lib/text.js'
+
+export interface RankedResult extends RawResult {
+  urlHash: string
+  dedupGroup: string
+  crossRefs: number
+  /** 同组内被合并掉的其它来源 */
+  alsoFrom: string[]
+  relevance: number // 0-100，M1 为规则分；M2 由 AI 覆写
+  credibility: 'high' | 'medium' | 'low'
+  credibilityReasons: string[]
+  baseScore: number
+}
+
+/** 标题相似度达到此值即判为同一件事。0.65 是折中：更低会误合并，更高会漏合并。 */
+const TITLE_SIM_THRESHOLD = 0.65
+
+/**
+ * 去重分两层：
+ *  1. URL 规范化后完全相同 → 必然同一条
+ *  2. URL 不同但标题 trigram 相似度高 → 同一事件的不同来源报道
+ * 第二层正是「多源交叉印证」的来源，也是可信度里最客观的信号。
+ */
+export function dedupe(results: RawResult[]): RankedResult[] {
+  const groups: { key: string; fp: Set<string>; members: RawResult[] }[] = []
+  const byUrlHash = new Map<string, number>() // urlHash → group index
+
+  for (const r of results) {
+    const uh = hashUrl(r.url)
+    const existing = byUrlHash.get(uh)
+    if (existing !== undefined) {
+      groups[existing]!.members.push(r)
+      continue
+    }
+
+    const fp = trigrams(titleFingerprint(r.title))
+    let matched = -1
+    for (let i = 0; i < groups.length; i++) {
+      if (jaccard(fp, groups[i]!.fp) >= TITLE_SIM_THRESHOLD) {
+        matched = i
+        break
+      }
+    }
+
+    if (matched >= 0) {
+      groups[matched]!.members.push(r)
+      byUrlHash.set(uh, matched)
+    } else {
+      groups.push({ key: uh, fp, members: [r] })
+      byUrlHash.set(uh, groups.length - 1)
+    }
+  }
+
+  const out: RankedResult[] = []
+  for (const g of groups) {
+    // 组内选代表：权威度高的优先，同权威度取有时间的、互动量大的
+    const sorted = [...g.members].sort((a, b) => {
+      const aa = providerMap.get(a.sourceId)?.authority ?? 0.5
+      const ba = providerMap.get(b.sourceId)?.authority ?? 0.5
+      if (aa !== ba) return ba - aa
+      return engagementRaw(b) - engagementRaw(a)
+    })
+    const rep = sorted[0]!
+    const sources = [...new Set(g.members.map((m) => m.sourceId))]
+
+    out.push({
+      ...rep,
+      url: normalizeUrl(rep.url),
+      urlHash: hashUrl(rep.url),
+      dedupGroup: g.key,
+      crossRefs: sources.length,
+      alsoFrom: sources.filter((s) => s !== rep.sourceId),
+      relevance: 0,
+      credibility: 'medium',
+      credibilityReasons: [],
+      baseScore: 0,
+    })
+  }
+  return out
+}
+
+function engagementRaw(r: RawResult): number {
+  const m = r.metrics
+  if (!m) return 0
+  // 各指标量级差异极大，先做对数压缩再加权，避免播放量单项吃掉全部权重
+  return (
+    Math.log1p(m.points ?? 0) * 1.0 +
+    Math.log1p(m.comments ?? 0) * 1.2 +
+    Math.log1p(m.likes ?? 0) * 0.8 +
+    Math.log1p(m.views ?? 0) * 0.4
+  )
+}
+
+/**
+ * 互动量按源内 z-score 归一。
+ * HN 的 points（几十~几百）和 B站播放量（几万~几百万）直接相加是没有意义的，
+ * 必须先在各自源内部标准化，才能跨源比较「在自己圈子里有多热」。
+ */
+function normalizedEngagement(items: RankedResult[]): Map<RankedResult, number> {
+  const bySource = new Map<string, RankedResult[]>()
+  for (const it of items) {
+    const arr = bySource.get(it.sourceId) ?? []
+    arr.push(it)
+    bySource.set(it.sourceId, arr)
+  }
+
+  const out = new Map<RankedResult, number>()
+  for (const [, group] of bySource) {
+    const raw = group.map(engagementRaw)
+    const mean = raw.reduce((a, b) => a + b, 0) / raw.length
+    const variance = raw.reduce((a, b) => a + (b - mean) ** 2, 0) / raw.length
+    const sd = Math.sqrt(variance)
+
+    group.forEach((it, i) => {
+      // 源内只有一条、或全部相同（sd=0）时，z-score 无意义，给中位值 0.5
+      const z = sd < 1e-6 ? 0 : (raw[i]! - mean) / sd
+      out.set(it, clamp01(0.5 + z / 4)) // ±2σ 映射到 [0,1]
+    })
+  }
+  return out
+}
+
+/** 时效衰减，半衰期可配。无发布时间的条目给 0.5，不奖不罚。 */
+function freshness(publishedAt: number | undefined, nowMs: number): number {
+  if (!publishedAt) return 0.5
+  const ageHours = Math.max(0, (nowMs - publishedAt) / 3_600_000)
+  return Math.pow(0.5, ageHours / config.freshnessHalfLifeHours)
+}
+
+/**
+ * M1 的规则相关性：AI 未介入时的兜底。
+ * 命中标题权重高于命中摘要；全词命中高于部分命中。
+ */
+export function ruleRelevance(r: RawResult, query: string): number {
+  const q = toHalfWidth(query).toLowerCase().trim()
+  if (!q) return 50
+  const terms = q.split(/\s+/).filter(Boolean)
+  const title = toHalfWidth(r.title).toLowerCase()
+  const snippet = toHalfWidth(r.snippet ?? '').toLowerCase()
+
+  let score = 0
+  for (const t of terms) {
+    if (title.includes(t)) score += 60 / terms.length
+    else if (snippet.includes(t)) score += 30 / terms.length
+  }
+  // 整串命中标题额外加分
+  if (terms.length > 1 && title.includes(q)) score += 20
+  return Math.min(100, Math.round(score))
+}
+
+/**
+ * 可信度启发式（非事实核查）。四个信号里交叉印证数是最客观的，权重最高。
+ * 必须同时产出 reasons —— 只给结论不给依据的可信度标记会误导用户。
+ */
+export function assessCredibility(r: RankedResult): {
+  level: 'high' | 'medium' | 'low'
+  reasons: string[]
+  numeric: number
+} {
+  const reasons: string[] = []
+  let score = 0.5
+
+  if (r.crossRefs >= 3) {
+    score += 0.3
+    reasons.push(`${r.crossRefs} 个独立来源报道`)
+  } else if (r.crossRefs === 2) {
+    score += 0.15
+    reasons.push('2 个独立来源报道')
+  }
+
+  const authority = providerMap.get(r.sourceId)?.authority ?? 0.5
+  score += (authority - 0.5) * 0.4
+  if (authority >= 0.8) reasons.push('一手信源')
+
+  // 一手出处：论文/官方域名
+  if (/arxiv\.org|doi\.org|github\.com|openai\.com|anthropic\.com|\.gov|\.edu/i.test(r.url)) {
+    score += 0.1
+    if (!reasons.includes('一手信源')) reasons.push('含原始出处链接')
+  }
+
+  // 措辞信号：标题党/绝对化措辞降级（M2 由 LLM 做更细的判断）
+  if (/震惊|细思极恐|不转不是|彻底颠覆|史上最强|干翻|炸裂|太可怕/.test(r.title)) {
+    score -= 0.2
+    reasons.push('标题含情绪化措辞')
+  }
+
+  if (!reasons.length) reasons.push('单一来源，无额外佐证')
+
+  const level = score >= 0.72 ? 'high' : score >= 0.45 ? 'medium' : 'low'
+  return { level, reasons, numeric: clamp01(score) }
+}
+
+/** 无 AI 时的重要性代理：交叉印证 + 权威度 + 互动热度 */
+function ruleImportance(r: RankedResult, engagement: number): number {
+  const authority = providerMap.get(r.sourceId)?.authority ?? 0.5
+  return clamp01(0.4 * Math.min(1, (r.crossRefs - 1) / 2) + 0.3 * authority + 0.3 * engagement)
+}
+
+const clamp01 = (n: number) => Math.max(0, Math.min(1, n))
+
+/**
+ * 初排：纯计算，不调 LLM。AI 评分到达后由 M2 覆写 relevance/importance/credibility 并重算。
+ * 权重与 PLAN 一致，系数放在 config 里便于调参。
+ */
+export function rank(items: RankedResult[], query: string, nowMs = Date.now()): RankedResult[] {
+  const eng = normalizedEngagement(items)
+  const w = config.scoreWeights
+
+  for (const it of items) {
+    const e = eng.get(it) ?? 0.5
+    const cred = assessCredibility(it)
+    it.relevance = ruleRelevance(it, query)
+    it.credibility = cred.level
+    it.credibilityReasons = cred.reasons
+
+    it.baseScore =
+      w.relevance * (it.relevance / 100) +
+      w.importance * ruleImportance(it, e) +
+      w.freshness * freshness(it.publishedAt, nowMs) +
+      w.engagement * e +
+      w.credibility * cred.numeric
+  }
+
+  return items.sort((a, b) => b.baseScore - a.baseScore)
+}

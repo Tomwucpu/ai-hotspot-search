@@ -1,0 +1,50 @@
+import type { Keyword, ProviderInfo } from './types'
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...init?.headers },
+  })
+  const body = (await res.json()) as T & { error?: string }
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
+  return body
+}
+
+export const api = {
+  listKeywords: () => req<{ items: Keyword[] }>('/api/keywords').then((r) => r.items),
+
+  createKeyword: (input: {
+    text: string
+    intervalMinutes?: number
+    enabled?: boolean
+    note?: string | null
+  }) =>
+    req<{ item: Keyword; duplicate?: boolean }>('/api/keywords', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateKeyword: (id: number, patch: Partial<Keyword>) =>
+    req<{ item: Keyword }>(`/api/keywords/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }).then((r) => r.item),
+
+  deleteKeyword: (id: number, purge = false) =>
+    req<{ purged: boolean }>(`/api/keywords/${id}?purge=${purge}`, { method: 'DELETE' }),
+
+  batchKeywords: (ids: number[], action: 'enable' | 'disable' | 'delete') =>
+    req<{ affected: number }>('/api/keywords/batch', {
+      method: 'PATCH',
+      body: JSON.stringify({ ids, action }),
+    }),
+
+  runKeyword: (id: number) =>
+    req<{ queued: boolean; jobId: number | null }>(`/api/keywords/${id}/run`, { method: 'POST' }),
+
+  providers: () => req<{ items: ProviderInfo[] }>('/api/providers').then((r) => r.items),
+
+  /** 站内 FTS5 检索：<50ms、零成本，用于回车后先秒出结果 */
+  localSearch: (q: string, limit = 20) =>
+    req<{ items: unknown[] }>(`/api/search?mode=local&q=${encodeURIComponent(q)}&limit=${limit}`),
+}

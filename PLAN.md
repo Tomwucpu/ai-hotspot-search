@@ -1,0 +1,386 @@
+# AI 热点查询 — 规划 v5（完整产品形态）
+
+## 一、定位
+
+关键词驱动的多源热点聚合平台。三层服务：
+
+| 服务 | 职责 |
+|---|---|
+| **采集服务** | 多源 fan-out 抓取（实时查询 + 定时调度两个入口） |
+| **AI 分析服务** | Query Expansion、相关性评分、重要性分级、可信度参考、智能摘要 |
+| **展示服务** | 多维排序、多维筛选、游标分页、站内全网搜索 |
+
+**核心简化**：首页 trending、用户实时查询、关键词定时抓取，三者共用同一条 Provider 管道，只是触发方式不同。
+
+**假设**：先按**单人自用**设计（无登录、无多租户），但 `keywords` / `queries` 表预留 `user_id` 字段。要做多用户时补认证中间件 + WS 连接按用户路由 + 每用户配额即可，不用改数据模型。
+
+## 二、数据源
+
+> ✅ **M1 已实现并实测（2026-08-11）**。下表已按实测结果修订，不再是推测。
+
+| Provider | 接入方式 | 难度 | 阶段 |
+|---|---|---|---|
+| **HackerNews** | Algolia API — 免费无 key | ⭐ | ✅ M1 |
+| **掘金** | `api.juejin.cn/search_api/v1/search` — 反爬弱 | ⭐ | ✅ M1 |
+| **Bing** | `bing.com/search?q=...&format=rss` — **RSS 端点，非爬 HTML** | ⭐ | ✅ M1 |
+| **arXiv** | `export.arxiv.org/api/query` — 免费无 key | ⭐ | ✅ M1 |
+| **B站** | `api.bilibili.com/x/web-interface/search/type` — 需 **WBI 签名** | ⭐⭐⭐ | M5 |
+| **36氪** | `gateway.36kr.com` 搜索 API | ⭐⭐ | M5 |
+| **微博** | 热搜榜 `ajax/side/hotSearch`（**仅 trending，不支持关键词搜索**） | ⭐⭐ | M5 |
+| **知乎** | `api/v4/search_v3` — 需 `x-zse-96` 签名 | ⭐⭐⭐⭐ | 待定 |
+| **X / Twitter** | ~~复用 Bing + `site:x.com`~~ **方案作废，见下** | — | 需另找路径 |
+| **Google** | 爬虫 + 住宅代理池 + 可能需 Playwright | ⭐⭐⭐⭐⭐ | 可选 |
+
+### M1 实测推翻的三个假设
+
+**1. Bing 不需要爬 HTML —— 有 RSS 端点。**
+普通 UA 直接请求 `bing.com/search` 的 HTML 返回**人机验证页**（`<div class="captcha">`），先取 cookie 再请求同样如此。但同一 URL 加 `&format=rss` 稳定返回 200，含 `title/link/description/pubDate`，不触发验证。
+**连带影响：M1 不需要任何 HTML 爬虫，cheerio 和 Playwright 都不用装。**
+
+Bing RSS 的三条硬限制（都已实测）：
+- 固定 10 条，`&first=11` 翻页参数被忽略，返回与第一页完全相同
+- **所有查询算子被剥离**：`site:reddit.com kubernetes` 会返回 kubernetes.io，引号精确匹配同样失效
+- **必须显式带 `&mkt=zh-CN&setlang=zh-Hans`**。不带时默认落到 zh-TW 市场，中文查询退化成单字匹配 —— 搜「大模型」返回的是「大考中心」「大創」这类只含「大」的结果，相关性全为 0。加上参数后恢复正常。这是最隐蔽的一个坑：**条数正常、HTTP 200、解析器不报错，只是结果全不相干**，靠监控条数根本发现不了。
+
+**2. X/Twitter 的免费路径断了。**
+原计划「Bing + `site:x.com` 降级」依赖算子，而 Bing RSS 剥离算子。备选路径也已实测：DuckDuckGo（`html.` 与 `lite.` 两个端点）返回 202 挑战页，Mojeek 返回空结果。**X 暂时没有可用的免费路径**，M1 由 arXiv 顶替名额。
+
+**3. arXiv 值得进 M1。**
+免费、无 key、无反爬，对「AI 热点」这个场景是权威度最高的一手信源（`authority: 0.9`）。缺点是**慢且不稳**：实测单次 15–30s，偶发超时。已按此设置不重试并交给熔断兜底。
+
+
+## 三、架构总览
+
+```
+                  ┌─ 实时查询（用户输入）
+   三个触发入口 ──┼─ 关键词定时抓取（每 N 分钟，可配）
+                  └─ 首页 trending（cron 预设关键词）
+                            ↓
+              ┌─────────────────────────┐
+              │  ① Query Expansion      │  Haiku，强缓存 7d
+              └─────────────────────────┘
+                            ↓
+              ┌─────────────────────────┐
+              │  ② Provider fan-out     │  并发 + 限流 + 熔断
+              └─────────────────────────┘  ← WS 推送：每源到达即推
+                            ↓
+              ┌─────────────────────────┐
+              │  ③ 归一化 → 去重 → 初排 │  纯计算，无 LLM
+              └─────────────────────────┘  ← WS 推送：初排列表
+                            ↓
+              ┌─────────────────────────┐
+              │  ④ AI 批量评估          │  Sonnet 一次调用，top 30 条
+              │  相关性+重要性+可信度   │  同时返回三个维度
+              └─────────────────────────┘  ← WS 推送：重排后列表
+                            ↓
+              ┌─────────────────────────┐
+              │  ⑤ 智能摘要             │  Sonnet 流式
+              └─────────────────────────┘  ← WS 推送：摘要 token 流
+                            ↓
+                      落库 + 缓存
+```
+
+**LLM 调用总数：每次查询 3 次**（Expansion 命中缓存时 2 次）。这是成本控制的核心。
+
+## 四、AI 分析服务
+
+### 1. Query Expansion — Haiku，查询前，强缓存
+
+```ts
+输入: "Sora"
+输出: {
+  expanded: ["Sora", "OpenAI 视频生成", "text-to-video", "AI 视频模型"],
+  intent: "product",           // product | paper | company | policy | person
+  language: "zh"               // 决定给哪些 Provider 派发
+}
+```
+
+- 同一关键词扩展结果长期有效，**缓存 TTL 7 天**，绝大多数查询不产生这次调用
+- 扩展词分派：英文词派给 HN/Bing，中文词派给掘金/B站
+- 失败降级为原词直查，不阻塞主流程
+
+### 2. 批量评估 — Sonnet 一次调用，同时打三个维度
+
+**关键优化**：不逐条调用。去重后 top 30 条（标题+摘要+来源+互动数+交叉印证数）一次性送入，structured output 返回数组：
+
+```ts
+Array<{
+  idx: number
+  relevance: number        // 0-100 与查询意图的相关度
+  importance: 'critical' | 'high' | 'medium' | 'low'
+  credibility: 'high' | 'medium' | 'low'
+  credibilityReasons: string[]   // 必须给依据，不能只给结论
+  tags: string[]
+}>
+```
+
+成本从 `30 × 单条调用` 降到 `1 × 批量调用`，差 30 倍。
+
+**重要性分级依据**（写进 prompt）：是否涉及重大发布/突破、影响范围、是否一手信源、时效性。
+
+### 3. 可信度参考（原「真实性判断」— 定位需调整）
+
+**LLM 无法验证事实真伪，做不了真正的 fact-check。** 强行标注「真/假」会误导用户。本方案做**可信度启发式分级**，依据四个信号：
+
+| 信号 | 来源 | 说明 |
+|---|---|---|
+| **多源交叉印证数** ⭐ | `dedup_group` 内独立来源数量 | **最强且客观**，我们已免费拥有 |
+| 来源权威度 | 静态配置表 | 官方博客 > 主流媒体 > 社区 > 匿名 |
+| 措辞信号 | LLM 判断 | 标题党、情绪化、绝对化措辞 → 降级 |
+| 一手出处 | 是否含原始链接/论文/公告 | 有 → 升级 |
+
+**产品要求**：
+- UI 文案用「可信度参考」，不用「真实性判断」
+- 必须展示 `credibilityReasons`（如「3 个独立来源报道 · 含 arXiv 原文链接」）
+- 低可信度**不隐藏内容**，只加标记 —— 我们没有资格替用户做事实裁决
+
+### 4. 智能摘要 — Sonnet 流式
+
+取重排后 top 20，一次调用，structured output + 流式：
+
+```ts
+{
+  overview: string          // 3-5 句：围绕该关键词最近发生了什么
+  themes: Array<{ title: string; detail: string; refs: number[] }>
+  timeline?: Array<{ date: string; event: string }>
+  relatedQueries: string[]
+}
+```
+
+### 5. 成本护栏
+
+- 系统提示词 + 分级标准走 **prompt caching**
+- AI 结果随 run 落库，同关键词 TTL 内直接复用
+- **每日调用上限熔断** → 超限降级为「聚合列表 + 规则排序，无 AI 评分与摘要」，产品仍可用
+- 定时任务走 **Message Batches API**（非实时，成本约减半）
+
+## 五、关键词管理 + 定时调度 + WebSocket 推送
+
+### 关键词模型
+
+原 `subscriptions` 直接改名为 `keywords`。在这个产品里「订阅一个关键词」和「管理一个关键词」是同一件事，用户的心智模型是**「我关注的关键词列表」**，多一层间接没有价值。
+
+```
+keywords: id, user_id(预留), text, text_norm(UNIQUE), enabled,
+          interval_minutes, providers(json), notify, note, tags(json),
+          last_run_at, next_run_at, created_at, updated_at, deleted_at
+```
+
+### CRUD 背后的五个决策（比 CRUD 本身重要）
+
+**1. 规范化去重** — `text_norm` = trim + 小写 + 全角转半角 + 折叠连续空格，建 UNIQUE 索引。「　Sora 」和「sora」视为同一个。重复添加时**返回既有项而非报错**，前端高亮定位过去。
+
+**2. 删除默认软删** — 历史结果和 AI 摘要是花了 LLM 的钱换来的，硬删会一起丢。默认 `deleted_at` 软删：退出列表与调度，历史 run 仍可回看、仍能被站内搜索命中。`DELETE ?purge=true` 才连历史一并清除，前端需二次确认。
+
+**3. 改名后的历史归属** — `search_runs` 增加 `keyword_text` **快照字段**。否则用户把「Sora」改成「Sora 2」后，回看三个月前的记录会显示成新名字，历史数据失真。run 存当时的文本，`keyword_id` 仍关联以便追溯。
+
+**4. 启停语义** —
+- `enabled=false`：停止自动调度、不再 WS 推送
+- 历史数据保留，站内搜索仍可检索
+- **手动触发仍允许** —— 停用只影响自动调度，不影响按需查询
+
+**5. 改配置的副作用** — 改 `interval_minutes` 或从停用切回启用时，必须**重算 `next_run_at`**。启用时设 `next_run_at = now`（立即跑一次），让用户马上看到反馈，而不是干等 30 分钟。
+
+另：关键词攒到几十个后，**批量启停/删除**是刚需。
+
+### 定时调度
+
+- 间隔可配，**最小 30 分钟**（更短显著抬高封禁风险，UI 层限制）
+- cron 每分钟扫 `next_run_at <= now AND enabled AND deleted_at IS NULL` → 入 `jobs` 表 → worker 消费
+- 复用 SQLite 任务表：失败指数退避重试，进程重启可恢复，不重复付 LLM 的钱
+- **相同 `text_norm` 合并执行**：N 个相同关键词只跑一次抓取，结果分发给所有关注者
+
+### 增量判定（容易漏但很关键）
+
+定时抓取的价值是告诉用户「**有什么新的**」，不是每 30 分钟重推一遍全量。
+
+```
+keyword_seen: keyword_id, url_hash, first_seen_at
+```
+
+- 每次 run 结果与 `keyword_seen` 比对，只有**新增条目**标记 `is_new`
+- **无新增则不推送**，避免打扰
+- 推送内容：新增条数 + top 3 标题 + 重要性最高项
+
+### WebSocket 协议
+
+**统一用 WS，不再用 SSE。** 定时推送必须长连接，再维护一套 SSE 是重复；且 WS 双向可支持「取消进行中的查询」，SSE 做不到。Hono 侧用 `@hono/node-ws`。
+
+```ts
+// client → server
+{ type: 'search', requestId, q, providers?, filters? }
+{ type: 'cancel', requestId }
+{ type: 'ping' }
+
+// server → client
+{ type: 'search:partial',  requestId, sourceId, results }   // 每源到达即推
+{ type: 'search:ranked',   requestId, results }             // AI 评估后重排
+{ type: 'search:summary',  requestId, delta }               // 摘要流式 token
+{ type: 'search:done',     requestId, runId }
+{ type: 'provider:status', sourceId, status }               // 熔断/超时通知
+{ type: 'keyword:update',  keywordId, newCount, topItems }  // 定时抓取有新增
+{ type: 'pong' }
+```
+
+**连接可靠性**（WS 相比 SSE 多出来的功课，必须做）：
+- 30s 心跳 ping/pong，超时判定断线
+- 客户端指数退避重连（1s → 2s → 4s，上限 30s）
+- **断线补偿**：重连带 `lastSeenAt`，服务端补推期间错过的更新（结果已落库，不会丢）
+
+## 六、展示服务
+
+### 两种搜索必须区分清楚
+
+| | 实时搜索（fan-out） | 站内全网搜索（FTS5） |
+|---|---|---|
+| 数据 | 去各源现抓 | 检索已入库的历史结果 |
+| 延迟 | 3–10s | < 50ms |
+| 成本 | 有（爬虫配额 + LLM） | 零 |
+
+**推荐交互**：回车后**先秒出站内 FTS5 结果**，同时后台 fan-out 拉新的，新结果到达后从顶部插入并高亮。体验最好，也天然摊平爬虫压力。
+
+站内搜索用 SQLite FTS5，中文用 `tokenize='trigram'`（默认按空格分词对中文无效）。
+
+### 多维排序
+
+`综合分（默认）| 时间 | 热度 | 相关性 | 重要性 | 可信度`
+
+```
+score = 0.30 × AI相关性
+      + 0.25 × AI重要性（映射为数值）
+      + 0.20 × 时效衰减（半衰期 48h）
+      + 0.15 × 归一化互动量（各源内 z-score，避免 HN points 与 B站播放量直接相加）
+      + 0.10 × 可信度
+```
+
+系数放配置文件，便于调参。
+
+### 多维筛选
+
+来源 · 时间范围 · 重要性等级 · 可信度等级 · 标签 · 语言 · 关键词 · 是否新增(`is_new`)
+
+支持组合，全部落到 `results` 表索引上。
+
+### 分页
+
+**游标分页**（`(score, id)` 复合游标），不用 offset —— 结果集会随 AI 评分异步写回而变动，offset 会导致条目重复或跳过。
+
+### 异步评分的 UI 处理
+
+`results.ai_status` ∈ `pending | done | failed`。前端对 pending 条目展示占位骨架，评分到达后**原地更新，不整页重排**（避免用户正在阅读时内容跳走）。
+
+## 七、数据模型（SQLite + WAL）
+
+```
+keywords          id, user_id, text, text_norm(UNIQUE), enabled, interval_minutes,
+                  providers(json), notify, note, tags(json),
+                  last_run_at, next_run_at, created_at, updated_at, deleted_at
+keyword_seen      keyword_id, url_hash, first_seen_at
+queries           id, user_id, keyword_norm, created_at, hit_count
+query_expansions  keyword_norm, expanded(json), intent, language, expires_at
+search_runs       id, query_id, keyword_id, keyword_text(快照), trigger,
+                  started_at, finished_at, status
+results           id, run_id, source_id, title, url, snippet, author, published_at,
+                  metrics(json), dedup_group, is_new, ai_status,
+                  relevance, importance, credibility, credibility_reasons(json),
+                  tags(json), score
+summaries         run_id, overview, themes(json), timeline(json), model, tokens
+results_fts       FTS5 (title, snippet) tokenize='trigram'
+cache             keyword_norm, source_id, payload(json), expires_at
+provider_health   source_id, last_ok_at, fail_count, circuit_open_until, last_result_count
+rate_limits       source_id, window_start, count
+jobs              id, type, payload, status, attempts, run_at, locked_at, last_error
+llm_usage         date, model, calls, input_tokens, output_tokens, cost_estimate
+```
+
+索引：`results(run_id, score)`、`results(importance)`、`results(published_at)`、`results(source_id)`、`keywords(next_run_at) WHERE enabled AND deleted_at IS NULL`。
+
+## 八、API（Hono + Zod + `hc` 类型客户端）
+
+```
+WS   /ws                          # 查询流式 + 定时推送（主通道）
+
+# 关键词管理
+GET    /api/keywords              # 列表：按启用状态/标签筛选，含上次执行与新增数
+POST   /api/keywords              # 添加（text_norm 冲突时返回既有项，不报错）
+PATCH  /api/keywords/:id          # 改文本/间隔/启停/备注/标签（自动重算 next_run_at）
+DELETE /api/keywords/:id?purge=   # 默认软删保留历史；purge=true 连历史一并清除
+POST   /api/keywords/:id/run      # 手动立即执行（停用状态也允许）
+PATCH  /api/keywords/batch        # 批量启停/删除
+
+# 搜索与展示
+GET  /api/search?q=&mode=live|local
+GET  /api/results                 # 多维排序/筛选/游标分页
+     ?sort=score|time|heat|relevance|importance|credibility
+     &sources=&importance=&credibility=&tags=&keywordId=&from=&to=&isNew=
+     &cursor=&limit=
+GET  /api/trending                # 首页快照 + 微博热搜榜
+GET  /api/runs/:id                # 历史回看（可分享链接）
+
+# 运维
+GET  /api/providers               # 源健康状态
+GET  /api/usage                   # LLM 用量与成本
+```
+
+后端 Zod 定义 schema，前端 `hc<AppType>()` 推导类型，不手写接口定义。
+
+## 九、前端（React + Vite + TanStack Query + Tailwind）
+
+1. **搜索页**：站内结果秒出 → 实时结果插入高亮 → AI 摘要流式 → 评分到达原地更新
+   - 筛选侧栏（多维）+ 排序下拉 + 无限滚动（游标分页）
+   - 每条结果：标题、来源徽标、时间、互动数、**重要性标签**、**可信度标记 + 依据**
+2. **关键词管理页**
+   - 表格：关键词、启用开关、间隔、指定源、上次执行、新增数徽标、备注
+   - 行内编辑 + 新增弹窗（重复时提示并定位到既有项）
+   - 多选批量启停/删除；删除时区分「仅删关键词」与「连同历史数据」
+   - 「立即执行」按钮，执行中显示进度
+3. **首页**：trending 快照 + 热门搜索词 + 微博热搜榜
+4. **源状态页**：健康灯、熔断状态、最近解析结果数
+5. **用量页**：LLM 调用与成本趋势
+6. 全局：WS 连接状态指示器、深浅色主题、移动端适配
+
+## 十、里程碑
+
+| 阶段 | 内容 | 产出 |
+|---|---|---|
+| **M1** ✅ 已完成 | Hono+Zod 骨架、SQLite schema、jobs 表 + worker、HttpClient（UA池/限流/熔断）、**HN + 掘金 + Bing + arXiv** 四源、**WS 通道**、**keywords CRUD**、React 搜索页 + 关键词管理页 | 能搜、能管关键词 |
+| **M2**（2.5 天） | AI 分析服务：Query Expansion + 批量评估 + 流式摘要 + 成本护栏 | AI 能力全部上线 |
+| **M3**（2 天） | 展示服务：多维排序筛选、游标分页、FTS5 站内搜索、异步评分 UI | 信息组织完整 |
+| **M4**（2 天） | 定时调度、增量判定、WS 推送、心跳重连断线补偿、关键词管理页 | 定时热点闭环 |
+| **M5**（2 天） | B站（WBI）+ 36氪 + 微博热搜榜、解析器快照测试、源状态页、Docker 部署 | 可长期运行 |
+
+M1 实际交付超出原计划：定时调度、增量判定、WS 推送、游标分页、FTS5 建表、关键词管理页都已一并落地（原属 M3/M4）。**Query Expansion 的价值也被 M1 实测抬高了**——中文关键词在 HN/arXiv 上必然零命中，英文词在掘金上同理，跨语种扩展不是锦上添花而是刚需。
+
+### M1 落地时偏离规划的技术决策
+
+| 决策 | 原计划 | 实际 | 原因 |
+|---|---|---|---|
+| SQLite 驱动 | better-sqlite3 + Drizzle | **`node:sqlite` 内置模块 + 原生 SQL** | better-sqlite3 是原生模块，Node 24 无预编译包时回落 node-gyp 编译失败；npm 11 还默认拦截安装脚本。内置模块零编译零依赖，FTS5 + trigram 实测可用（SQLite 3.53.3）。代价：Node 要求提到 **≥22.5** |
+| HTML 解析 | cheerio | **不需要** | Bing 改走 RSS 后 M1 无 HTML 爬虫 |
+| XML 解析 | — | fast-xml-parser | Bing RSS 与 arXiv Atom 都要 |
+| fan-out 超时 | 每源独立超时 | **追加全局截止闸（20s）** | 只设每源超时不够：`Promise.all` 仍会被最慢的源拖住。实测 arXiv 曾把整次查询拖到 61s |
+
+
+## 十一、爬虫工程（自研路线的必须项）
+
+- **统一 HttpClient**：UA 池轮换、随机间隔（3–8s 抖动）、超时、指数退避、Cookie jar
+- **全局令牌桶限流**：每源独立配额（Bing ≤ 10 次/分钟）。超配额**不排队**，直接降级返回过期缓存并经 WS 告知前端
+- **解析器快照测试**（最易翻车处）：HTML 改版时解析器**不报错、只静默返回空数组**。每个爬虫 Provider 存真实 HTML fixture 做单测；线上加「连续 3 次返回 0 条」熔断告警
+- **缓存分层**：API 源 TTL 30min，爬虫源 TTL 2h
+- **熔断**：连续失败 3 次 → 停用 30 分钟，前端源状态灯显示
+- 技术选型：**cheerio + undici** 起步；Playwright 仅在做 Google 时引入
+
+## 十二、风险
+
+| 风险 | 应对 |
+|---|---|
+| **Bing 解析器静默失效** | fixture 快照单测 + 结果数为 0 告警 + 自动熔断 |
+| **Bing 结果条数正常但全不相干**（M1 实测遇到） | 缺 `mkt` 参数时中文退化成单字匹配，条数与 HTTP 状态都正常，靠条数监控发现不了。已在 Provider 内固定按查询语种选市场；后续可加「整批相关性为 0」告警 |
+| **IP 被封** | 令牌桶限流 + 缓存 TTL 2h + 最小间隔 30min + cron 低峰预热 |
+| **关键词数增长吃光爬虫配额** | 相同 `text_norm` 合并执行 + 启用中的关键词总数上限 + 到达配额时按优先级排队到下一轮 |
+| **可信度被误读为事实核查** | UI 文案「可信度参考」+ 强制展示依据 + 低可信不隐藏内容 |
+| 误删关键词丢失历史 | 默认软删；`purge` 需二次确认 |
+| WS 断线丢推送 | 心跳 + 指数退避重连 + `lastSeenAt` 断线补偿（结果已落库） |
+| LLM 成本随查询量增长 | 3 次调用封顶 + 强缓存 + Batch API + 每日上限熔断降级 |
+| AI 评分异步导致列表跳动 | `ai_status` 占位骨架，原地更新不整页重排 |
+| 版权 | 只存标题/摘要/链接，不存正文；标注来源并跳转原文 |
