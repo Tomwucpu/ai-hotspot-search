@@ -16,6 +16,7 @@ import { analyzeRun } from './ai/analyze.js'
 import { startBatchRunner } from './ai/batch.js'
 import { startScheduler, startWorker } from './jobs/worker.js'
 import { hub, type ClientMessage } from './ws/hub.js'
+import { detectLanguage } from './lib/text.js'
 
 ensureSchema()
 
@@ -100,7 +101,11 @@ app.get(
                   requestId,
                   sourceId,
                   count: results.length,
-                  results: results.slice(0, 20),
+                  results: results.slice(0, 20).map((r) => ({
+                    ...r,
+                    language: detectLanguage(`${r.title}\n${r.snippet ?? ''}`),
+                    createdAt: Date.now(),
+                  })),
                 })
                 if (stat.status !== 'ok' && stat.status !== 'cached') {
                   hub.send(c, {
@@ -124,6 +129,7 @@ app.get(
               stats: outcome.stats,
               results: outcome.results.map((r, i) => ({
                 id: r.rowId ?? null,
+                runId: outcome.runId,
                 rank: i + 1,
                 sourceId: r.sourceId,
                 title: r.title,
@@ -139,8 +145,12 @@ app.get(
                 credibility: r.credibility,
                 credibilityReasons: r.credibilityReasons,
                 tags: [],
+                language: detectLanguage(`${r.title}\n${r.snippet ?? ''}`),
+                heatScore: r.heatScore,
                 score: r.baseScore,
                 aiStatus: 'pending',
+                isNew: !!r.isNew,
+                createdAt: Date.now(),
               })),
             })
 

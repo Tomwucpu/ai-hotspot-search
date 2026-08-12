@@ -4,7 +4,7 @@ import { circuit } from '../http/circuit.js'
 import { rateLimiter } from '../http/rateLimiter.js'
 import { resolveProviders } from '../providers/index.js'
 import type { RawResult, SearchProvider } from '../providers/types.js'
-import { normalizeKeyword, hashUrl } from '../lib/text.js'
+import { normalizeKeyword, hashUrl, detectLanguage } from '../lib/text.js'
 import { expandQuery, queryFor, type Expansion } from '../ai/expand.js'
 import { dedupe, rank, type RankedResult } from './rank.js'
 
@@ -265,8 +265,8 @@ function persist(runId: number, items: RankedResult[]): void {
   const stmt = sql(
     `INSERT INTO results (run_id, source_id, title, url, url_hash, snippet, author, published_at,
        metrics, dedup_group, cross_refs, is_new, ai_status, relevance, credibility,
-       credibility_reasons, base_score, score, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?)`,
+       credibility_reasons, language, heat_score, base_score, score, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?)`,
   )
   tx(() => {
     for (const it of items) {
@@ -286,6 +286,8 @@ function persist(runId: number, items: RankedResult[]): void {
         it.relevance,
         it.credibility,
         JSON.stringify(it.credibilityReasons),
+        detectLanguage(`${it.title}\n${it.snippet ?? ''}`),
+        it.heatScore,
         it.baseScore,
         it.baseScore, // 先等于规则分；AI 评估到达后由 rescoreRun 覆写
         now(),

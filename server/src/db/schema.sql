@@ -97,6 +97,8 @@ CREATE TABLE IF NOT EXISTS results (
   credibility         TEXT,
   credibility_reasons TEXT,
   tags                TEXT,
+  language            TEXT    NOT NULL DEFAULT 'mixed', -- zh | en | mixed；展示层筛选
+  heat_score          REAL    NOT NULL DEFAULT 0.5,     -- 源内归一互动热度 0-1
   base_score          REAL    NOT NULL DEFAULT 0,  -- 无 AI 时的规则分（M1 用它排序）
   score               REAL    NOT NULL DEFAULT 0,  -- 综合分；AI 到达后覆写
   created_at          INTEGER NOT NULL
@@ -105,6 +107,8 @@ CREATE INDEX IF NOT EXISTS ix_results_run_score  ON results(run_id, score DESC, 
 CREATE INDEX IF NOT EXISTS ix_results_published  ON results(published_at DESC);
 CREATE INDEX IF NOT EXISTS ix_results_source     ON results(source_id);
 CREATE INDEX IF NOT EXISTS ix_results_importance ON results(importance);
+CREATE INDEX IF NOT EXISTS ix_results_language   ON results(language);
+CREATE INDEX IF NOT EXISTS ix_results_heat       ON results(heat_score DESC, id DESC);
 CREATE INDEX IF NOT EXISTS ix_results_urlhash    ON results(url_hash);
 
 -- ── 摘要（M2）───────────────────────────────────────────────────────

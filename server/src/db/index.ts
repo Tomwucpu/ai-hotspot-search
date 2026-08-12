@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from '../config.js'
+import { detectLanguage } from '../lib/text.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -98,11 +99,12 @@ export function tx<T>(fn: () => T): T {
  * 所以给老库加列必须单独走这里：先查 PRAGMA table_info，缺了才 ALTER。
  * 表本身还不存在（全新库）时直接跳过，随后的 CREATE TABLE 会带上这些列。
  */
-function ensureColumn(table: string, column: string, ddl: string): void {
+function ensureColumn(table: string, column: string, ddl: string): boolean {
   const cols = rawDb.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
-  if (cols.length === 0 || cols.some((c) => c.name === column)) return
+  if (cols.length === 0 || cols.some((c) => c.name === column)) return false
   rawDb.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`)
   console.log(`[db] 补列 ${table}.${column}`)
+  return true
 }
 
 export function ensureSchema(): void {
@@ -116,9 +118,103 @@ export function ensureSchema(): void {
   ensureColumn('llm_usage', 'cache_write_tokens', 'INTEGER NOT NULL DEFAULT 0')
   ensureColumn('llm_usage', 'cache_read_tokens', 'INTEGER NOT NULL DEFAULT 0')
   ensureColumn('ai_batch_items', 'row_ids', 'TEXT')
+  const addedLanguage = ensureColumn('results', 'language', 'TEXT')
+  // 先允许 NULL，才能辨认哪些旧行需要按原始 metrics 回填；新库由 schema 默认 0.5。
+  ensureColumn('results', 'heat_score', 'REAL')
 
   // schema.sql 全部 DDL 都是 IF NOT EXISTS，每次启动执行即可
   rawDb.exec(readFileSync(resolve(here, 'schema.sql'), 'utf8'))
+
+  // M3 老库回填：只处理新加列后仍为 NULL 的行，后续启动是零开销。
+  const missingLanguages = rawDb
+    .prepare(
+      `SELECT id, title, snippet FROM results
+        WHERE language IS NULL${addedLanguage ? ` OR language = 'mixed'` : ''}`,
+    )
+    .all() as { id: number; title: string; snippet: string | null }[]
+  if (missingLanguages.length) {
+    const update = rawDb.prepare(`UPDATE results SET language = ? WHERE id = ?`)
+    rawDb.exec('BEGIN')
+    try {
+      for (const row of missingLanguages) {
+        update.run(detectLanguage(`${row.title}\n${row.snippet ?? ''}`), row.id)
+      }
+      rawDb.exec('COMMIT')
+      console.log(`[db] 回填 results.language ${missingLanguages.length} 行`)
+    } catch (e) {
+      rawDb.exec('ROLLBACK')
+      throw e
+    }
+  }
+
+  backfillHeatScores()
+}
+
+/** M3 老库回填：按 (run, source) 做与在线排序一致的 z-score 归一。 */
+function backfillHeatScores(): void {
+  const missing = rawDb.prepare(`SELECT count(*) AS n FROM results WHERE heat_score IS NULL`).get() as {
+    n: number
+  }
+  if (!missing.n) return
+
+  const rows = rawDb
+    .prepare(
+      `SELECT id, run_id, source_id, metrics, heat_score
+         FROM results
+        WHERE run_id IN (SELECT DISTINCT run_id FROM results WHERE heat_score IS NULL)`,
+    )
+    .all() as {
+    id: number
+    run_id: number
+    source_id: string
+    metrics: string | null
+    heat_score: number | null
+  }[]
+
+  const groups = new Map<string, typeof rows>()
+  for (const row of rows) {
+    const key = `${row.run_id}\0${row.source_id}`
+    const group = groups.get(key) ?? []
+    group.push(row)
+    groups.set(key, group)
+  }
+
+  const update = rawDb.prepare(`UPDATE results SET heat_score = ? WHERE id = ?`)
+  rawDb.exec('BEGIN')
+  try {
+    for (const group of groups.values()) {
+      const raw = group.map((row) => engagementFromJson(row.metrics))
+      const mean = raw.reduce((a, b) => a + b, 0) / raw.length
+      const variance = raw.reduce((sum, value) => sum + (value - mean) ** 2, 0) / raw.length
+      const sd = Math.sqrt(variance)
+      group.forEach((row, i) => {
+        if (row.heat_score !== null) return
+        const z = sd < 1e-6 ? 0 : (raw[i]! - mean) / sd
+        update.run(Math.max(0, Math.min(1, 0.5 + z / 4)), row.id)
+      })
+    }
+    rawDb.exec('COMMIT')
+    console.log(`[db] 回填 results.heat_score ${missing.n} 行`)
+  } catch (e) {
+    rawDb.exec('ROLLBACK')
+    throw e
+  }
+}
+
+function engagementFromJson(value: string | null): number {
+  if (!value) return 0
+  try {
+    const m = JSON.parse(value) as Record<string, unknown>
+    const n = (key: string) => (typeof m[key] === 'number' ? Math.max(0, m[key]) : 0)
+    return (
+      Math.log1p(n('points')) +
+      Math.log1p(n('comments')) * 1.2 +
+      Math.log1p(n('likes')) * 0.8 +
+      Math.log1p(n('views')) * 0.4
+    )
+  } catch {
+    return 0
+  }
 }
 
 export const now = (): number => Date.now()

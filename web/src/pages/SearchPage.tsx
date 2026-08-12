@@ -1,18 +1,23 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useInfiniteQuery } from '@tanstack/react-query'
+import { api } from '../api'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { ResultCard } from '../components/ResultCard'
 import { SummaryPanel } from '../components/SummaryPanel'
 import {
   SOURCE_LABEL,
+  type Credibility,
+  type Importance,
+  type PartialSearchResult,
+  type ResultFilters,
+  type ResultSort,
   type SearchResultItem,
   type ServerMessage,
   type SourceStat,
   type Summary,
 } from '../types'
 
-type Sort = 'score' | 'time' | 'heat' | 'relevance' | 'importance' | 'credibility'
-
-const SORT_LABEL: Record<Sort, string> = {
+const SORT_LABEL: Record<ResultSort, string> = {
   score: '综合分',
   time: '时间',
   heat: '交叉印证',
@@ -31,8 +36,10 @@ const STATUS_TEXT: Record<string, string> = {
   error: '失败',
 }
 
-const IMPORTANCE_ORDER = { critical: 4, high: 3, medium: 2, low: 1 }
-const CRED_ORDER = { high: 3, medium: 2, low: 1 }
+const IMPORTANCE_ORDER: Record<Importance, number> = { critical: 4, high: 3, medium: 2, low: 1 }
+const CRED_ORDER: Record<Credibility, number> = { high: 3, medium: 2, low: 1 }
+const ALL_SOURCES = ['hackernews', 'juejin', 'bing', 'arxiv']
+const PAGE_SIZE = 20
 
 interface Expansion {
   zh: string[]
@@ -41,9 +48,30 @@ interface Expansion {
   origin: string
 }
 
+interface FiltersState {
+  sources: Set<string>
+  importance: Set<Importance>
+  credibility: Set<Credibility>
+  languages: Set<'zh' | 'en'>
+  timeRange: 'all' | 'day' | 'week' | 'month'
+  isNewOnly: boolean
+  tagsText: string
+}
+
+const EMPTY_FILTERS: FiltersState = {
+  sources: new Set(),
+  importance: new Set(),
+  credibility: new Set(),
+  languages: new Set(),
+  timeRange: 'all',
+  isNewOnly: false,
+  tagsText: '',
+}
+
 export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => void }) {
   const [q, setQ] = useState('')
-  const [items, setItems] = useState<SearchResultItem[]>([])
+  const [activeQ, setActiveQ] = useState('')
+  const [liveItems, setLiveItems] = useState<SearchResultItem[]>([])
   const [partialCount, setPartialCount] = useState<Record<string, number>>({})
   const [stats, setStats] = useState<SourceStat[]>([])
   const [expansion, setExpansion] = useState<Expansion | null>(null)
@@ -54,39 +82,69 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
   const [overview, setOverview] = useState('')
   const [summary, setSummary] = useState<Summary | null>(null)
   const [summaryReused, setSummaryReused] = useState(false)
-  const [sort, setSort] = useState<Sort>('score')
-  const [sourceFilter, setSourceFilter] = useState<Set<string>>(new Set())
-  /** AI 重排后的新顺序。先不套用，等用户点了才换 —— 见下方 mergeScored 的说明 */
+  const [sort, setSort] = useState<ResultSort>('score')
+  const [filters, setFilters] = useState<FiltersState>(EMPTY_FILTERS)
+  /** AI 重排后的新顺序。先不套用，等用户点了才换。 */
   const [pendingOrder, setPendingOrder] = useState<SearchResultItem[] | null>(null)
   const reqIdRef = useRef<string>('')
 
+  const apiFilters = useMemo<ResultFilters>(() => {
+    const now = Date.now()
+    const from =
+      filters.timeRange === 'day'
+        ? now - 24 * 60 * 60_000
+        : filters.timeRange === 'week'
+          ? now - 7 * 24 * 60 * 60_000
+          : filters.timeRange === 'month'
+            ? now - 30 * 24 * 60 * 60_000
+            : undefined
+    return {
+      sources: [...filters.sources],
+      importance: [...filters.importance],
+      credibility: [...filters.credibility],
+      languages: [...filters.languages],
+      tags: parseTags(filters.tagsText),
+      from,
+      isNew: filters.isNewOnly ? true : undefined,
+    }
+  }, [filters])
+
+  const localQuery = useInfiniteQuery({
+    queryKey: ['local-results', activeQ, sort, serializableFilters(apiFilters)],
+    queryFn: ({ pageParam }) =>
+      api.results({
+        q: activeQ,
+        sort,
+        filters: apiFilters,
+        cursor: pageParam,
+        limit: PAGE_SIZE,
+        dedupe: true,
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    enabled: !!activeQ,
+    staleTime: 0,
+  })
+
   /**
-   * AI 评分到达时**只更新字段，不改顺序**。
-   *
-   * 评分是异步回来的，用户这时候多半正在读第三条。按新分数整页重排，
-   * 他正在看的那条会毫无征兆地跳到别处 —— 这是 PLAN 里明确点名要避免的失败模式。
-   * 新顺序存起来，由用户自己决定什么时候套用。
+   * AI 评分到达时只更新字段，不改顺序。新顺序存起来，由用户自己决定何时套用，
+   * 避免阅读中的内容毫无征兆地跳走。
    */
   const mergeScored = useCallback((scored: SearchResultItem[]) => {
-    setItems((prev) => {
+    setLiveItems((prev) => {
       const byId = new Map(scored.map((s) => [s.id ?? -1, s]))
       const byUrl = new Map(scored.map((s) => [s.url, s]))
       return prev.map((it) => {
         const s = (it.id != null ? byId.get(it.id) : undefined) ?? byUrl.get(it.url)
-        // alsoFrom 只有初排消息里有（它来自内存里的去重分组，没有落库），
-        // 合并时要保住，否则「也见于」会在 AI 到达后消失
         return s ? { ...it, ...s, alsoFrom: it.alsoFrom } : it
       })
     })
-    // 降级时服务端也会推一次（把 pending 改成 skipped），那种情况下顺序没变，
-    // 不该弹出重排按钮。只有确实有 AI 评分时才提示。
     if (scored.some((s) => s.aiStatus === 'done')) setPendingOrder(scored)
   }, [])
 
   const handle = useCallback(
     (m: ServerMessage) => {
       onMessage?.(m)
-      // 除了广播类消息，其余只认当前这次查询的推送
       if ('requestId' in m && m.requestId && m.requestId !== reqIdRef.current) return
 
       switch (m.type) {
@@ -94,11 +152,11 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
           setExpansion({ zh: m.zh, en: m.en, intent: m.intent, origin: m.origin })
           break
         case 'search:partial':
-          // 每源到达即更新计数，让用户立刻看到「在动」
           setPartialCount((p) => ({ ...p, [m.sourceId]: m.count }))
+          setLiveItems((prev) => mergePartialResults(prev, m.results))
           break
         case 'search:ranked':
-          setItems(m.results)
+          setLiveItems(m.results)
           setStats(m.stats)
           setFetching(false)
           setAnalyzing(true)
@@ -128,7 +186,7 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
           break
       }
     },
-    [onMessage, mergeScored],
+    [mergeScored, onMessage],
   )
 
   const { state, send } = useWebSocket(handle)
@@ -136,15 +194,17 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
   const search = useCallback(
     (raw?: string) => {
       const query = (raw ?? q).trim()
-      if (!query || state !== 'open') return
+      if (!query) return
       if (raw) setQ(raw)
+
       const requestId = `r${Date.now()}`
       reqIdRef.current = requestId
-      setFetching(true)
+      setActiveQ(query) // 先触发本地 FTS；WS 是否在线不影响历史结果秒出
+      setFetching(state === 'open')
       setAnalyzing(false)
-      setError(null)
+      setError(state === 'open' ? null : '实时连接尚未就绪，已先展示站内历史结果。')
       setAiNotice(null)
-      setItems([])
+      setLiveItems([])
       setPartialCount({})
       setStats([])
       setExpansion(null)
@@ -152,9 +212,9 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
       setSummary(null)
       setSummaryReused(false)
       setPendingOrder(null)
-      send({ type: 'search', requestId, q: query })
+      if (state === 'open') send({ type: 'search', requestId, q: query })
     },
-    [q, state, send],
+    [q, send, state],
   )
 
   const cancel = () => {
@@ -165,64 +225,39 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
 
   const applyNewOrder = () => {
     if (!pendingOrder) return
-    setItems(pendingOrder.map((s) => ({ ...s, alsoFrom: alsoFromOf(items, s) })))
+    setLiveItems(pendingOrder.map((s) => ({ ...s, alsoFrom: alsoFromOf(liveItems, s) })))
     setPendingOrder(null)
     setSort('score')
   }
 
-  const shown = useMemo(() => {
-    let list = items
-    if (sourceFilter.size) list = list.filter((i) => sourceFilter.has(i.sourceId))
-    // 默认排序保持服务端给的顺序（初排或用户套用过的重排），不在这里二次排序 ——
-    // 否则 AI 评分一到达，useMemo 就会自动重排，「不整页跳动」的约定就白写了
-    if (sort === 'score') return list
-
-    const sorted = [...list]
-    switch (sort) {
-      case 'time':
-        sorted.sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
-        break
-      case 'heat':
-        sorted.sort((a, b) => b.crossRefs - a.crossRefs || b.score - a.score)
-        break
-      case 'relevance':
-        sorted.sort((a, b) => b.relevance - a.relevance || b.score - a.score)
-        break
-      case 'importance':
-        sorted.sort(
-          (a, b) =>
-            (IMPORTANCE_ORDER[b.importance ?? 'low'] ?? 1) -
-              (IMPORTANCE_ORDER[a.importance ?? 'low'] ?? 1) || b.score - a.score,
-        )
-        break
-      case 'credibility':
-        sorted.sort((a, b) => CRED_ORDER[b.credibility] - CRED_ORDER[a.credibility] || b.score - a.score)
-        break
-    }
-    return sorted
-  }, [items, sort, sourceFilter])
-
-  const availableSources = useMemo(() => [...new Set(items.map((i) => i.sourceId))], [items])
-
-  const toggleSource = (id: string) => {
-    setSourceFilter((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
+  const filteredLive = useMemo(
+    () => sortItems(liveItems.filter((item) => matchesFilters(item, apiFilters)), sort),
+    [apiFilters, liveItems, sort],
+  )
+  const historical = useMemo(
+    () => localQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [localQuery.data],
+  )
+  const historicalWithoutLive = useMemo(() => {
+    const liveKeys = new Set(filteredLive.map(resultKey))
+    return historical.filter((item) => !liveKeys.has(resultKey(item)))
+  }, [filteredLive, historical])
+  const shown = useMemo(
+    () => [...filteredLive, ...historicalWithoutLive],
+    [filteredLive, historicalWithoutLive],
+  )
 
   const busy = fetching || analyzing
+  const hasFilters = activeFilterCount(filters) > 0
 
   return (
-    <div className="mx-auto max-w-4xl px-4 py-6">
+    <div className="mx-auto max-w-6xl px-4 py-6">
       <div className="flex gap-2">
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && search()}
-          placeholder="输入关键词，从 HN / 掘金 / Bing / arXiv 聚合查找热点"
+          placeholder="输入关键词：先检索站内历史，同时抓取最新热点"
           className="flex-1 rounded-lg border border-slate-300 bg-white px-4 py-2.5 outline-none focus:border-slate-500 dark:border-slate-700 dark:bg-slate-900"
         />
         {busy ? (
@@ -230,12 +265,12 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
             onClick={cancel}
             className="rounded-lg bg-slate-200 px-5 py-2.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
-            取消
+            取消实时抓取
           </button>
         ) : (
           <button
             onClick={() => search()}
-            disabled={state !== 'open' || !q.trim()}
+            disabled={!q.trim()}
             className="rounded-lg bg-slate-900 px-6 py-2.5 font-medium text-white disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
           >
             搜索
@@ -243,8 +278,13 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
         )}
       </div>
 
-      {/* 各源实际搜的是扩展词。中文词在 HN 上零命中这类问题，
-          不把派发词露出来用户根本无从判断 */}
+      {activeQ && (
+        <p className="mt-2 text-xs text-slate-500">
+          站内历史结果零成本检索
+          {state === 'open' ? ' · 实时抓取同步进行' : ' · 实时连接恢复后可再次搜索更新'}
+        </p>
+      )}
+
       {expansion && expansion.origin !== 'fallback' && (
         <p className="mt-2 text-xs text-slate-500">
           检索词扩展（{expansion.intent}）：中文 {expansion.zh.join(' / ')} · 英文{' '}
@@ -253,7 +293,6 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
         </p>
       )}
 
-      {/* 分阶段进度：源到达即显示，用户不必对着空屏幕干等 */}
       {fetching && (
         <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-500">
           {Object.entries(partialCount).map(([s, n]) => (
@@ -267,18 +306,22 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
         </div>
       )}
 
-      {/* AI 阶段有自己的指示，但结果已经可以读了 —— 不挡在内容前面 */}
       {analyzing && !aiNotice && (
         <p className="mt-3 animate-pulse text-xs text-slate-400">AI 正在评估与生成摘要…</p>
       )}
 
       {error && (
-        <div className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+        <div className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
           {error}
         </div>
       )}
 
-      {/* 降级不是错误，用中性色 —— 结果照常可用，只是没有 AI 分量 */}
+      {localQuery.error && (
+        <div className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+          站内检索失败：{errorText(localQuery.error)}
+        </div>
+      )}
+
       {aiNotice && (
         <div className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
           {aiNotice}
@@ -312,68 +355,368 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
         onQuery={search}
       />
 
-      {items.length > 0 && (
-        <div className="mt-5 flex flex-wrap items-center gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
-          <div className="flex flex-wrap gap-1">
-            {(Object.keys(SORT_LABEL) as Sort[]).map((s) => (
-              <button
-                key={s}
-                onClick={() => setSort(s)}
-                className={`rounded px-2.5 py-1 text-sm ${
-                  sort === s
-                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-                }`}
-              >
-                {SORT_LABEL[s]}
-              </button>
-            ))}
-          </div>
+      {activeQ && (
+        <div className="mt-5 grid gap-5 md:grid-cols-[12rem_minmax(0,1fr)]">
+          <aside className="md:sticky md:top-20 md:self-start">
+            <FilterPanel
+              filters={filters}
+              onChange={setFilters}
+              onClear={() => setFilters(EMPTY_FILTERS)}
+            />
+          </aside>
 
-          <div className="ml-auto flex gap-1">
-            {availableSources.map((s) => (
-              <button
-                key={s}
-                onClick={() => toggleSource(s)}
-                className={`rounded px-2 py-1 text-xs ${
-                  sourceFilter.size === 0 || sourceFilter.has(s)
-                    ? 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200'
-                    : 'text-slate-400'
-                }`}
+          <main className="min-w-0">
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
+              <label className="text-sm text-slate-500" htmlFor="result-sort">
+                排序
+              </label>
+              <select
+                id="result-sort"
+                value={sort}
+                onChange={(e) => setSort(e.target.value as ResultSort)}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
               >
-                {SOURCE_LABEL[s] ?? s}
+                {(Object.keys(SORT_LABEL) as ResultSort[]).map((s) => (
+                  <option key={s} value={s}>
+                    {SORT_LABEL[s]}
+                  </option>
+                ))}
+              </select>
+
+              <span className="text-xs text-slate-400">
+                {filteredLive.length > 0 && `本次实时 ${filteredLive.length} 条 · `}
+                已加载历史 {historicalWithoutLive.length} 条
+              </span>
+
+              {hasFilters && (
+                <button
+                  onClick={() => setFilters(EMPTY_FILTERS)}
+                  className="ml-auto text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                >
+                  清除 {activeFilterCount(filters)} 个筛选
+                </button>
+              )}
+            </div>
+
+            {pendingOrder && (
+              <button
+                onClick={applyNewOrder}
+                className="mt-3 w-full rounded-lg border border-dashed border-slate-300 py-2 text-sm text-slate-600 hover:border-slate-500 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-100"
+              >
+                AI 评分已到达，按新的综合分重排本次实时结果 ↑
               </button>
-            ))}
-          </div>
+            )}
+
+            <div aria-live="polite">
+              {shown.map((item, i) => (
+                <ResultCard
+                  key={`${item.id ?? item.url}-${resultKey(item)}`}
+                  item={item}
+                  index={i + 1}
+                  highlighted={i < filteredLive.length}
+                />
+              ))}
+            </div>
+
+            {localQuery.isLoading && shown.length === 0 && (
+              <p className="py-12 text-center text-sm text-slate-400">正在检索站内历史…</p>
+            )}
+
+            {!localQuery.isLoading && shown.length === 0 && !localQuery.error && (
+              <p className="py-12 text-center text-sm text-slate-400">
+                {hasFilters ? '当前筛选条件下没有结果。' : '站内暂无命中，实时结果到达后会显示在这里。'}
+              </p>
+            )}
+
+            <LoadMore
+              hasMore={!!localQuery.hasNextPage}
+              loading={localQuery.isFetchingNextPage}
+              onLoad={() => void localQuery.fetchNextPage()}
+            />
+          </main>
         </div>
       )}
 
-      {/* 重排由用户触发，而不是内容在眼皮底下自己跳走 */}
-      {pendingOrder && (
-        <button
-          onClick={applyNewOrder}
-          className="mt-3 w-full rounded-lg border border-dashed border-slate-300 py-2 text-sm text-slate-600 hover:border-slate-500 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-100"
-        >
-          AI 评分已到达，按新的综合分重排 ↑
-        </button>
-      )}
-
-      <div>
-        {shown.map((item, i) => (
-          <ResultCard key={item.id ?? item.url} item={item} index={i + 1} />
-        ))}
-      </div>
-
-      {!busy && items.length === 0 && !error && (
+      {!activeQ && (
         <p className="mt-16 text-center text-sm text-slate-400">
-          输入关键词开始查询。结果按综合分排序，可信度仅供参考、不是事实核查。
+          输入关键词开始查询。先秒出站内历史，再把实时结果插到顶部；可信度仅供参考。
         </p>
       )}
     </div>
   )
 }
 
-/** 重排时把初排算出的 alsoFrom 带过去 —— 它不在库里，只存在于本次会话 */
+function FilterPanel({
+  filters,
+  onChange,
+  onClear,
+}: {
+  filters: FiltersState
+  onChange: (next: FiltersState) => void
+  onClear: () => void
+}) {
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900/50">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-sm font-medium">筛选</h2>
+        {activeFilterCount(filters) > 0 && (
+          <button onClick={onClear} className="text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+            清除
+          </button>
+        )}
+      </div>
+
+      <FilterGroup title="来源">
+        {ALL_SOURCES.map((source) => (
+          <Check
+            key={source}
+            label={SOURCE_LABEL[source] ?? source}
+            checked={filters.sources.has(source)}
+            onChange={() => onChange({ ...filters, sources: toggled(filters.sources, source) })}
+          />
+        ))}
+      </FilterGroup>
+
+      <FilterGroup title="时间">
+        <select
+          value={filters.timeRange}
+          onChange={(e) => onChange({ ...filters, timeRange: e.target.value as FiltersState['timeRange'] })}
+          className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+        >
+          <option value="all">不限</option>
+          <option value="day">24 小时内</option>
+          <option value="week">7 天内</option>
+          <option value="month">30 天内</option>
+        </select>
+      </FilterGroup>
+
+      <FilterGroup title="重要性">
+        {(['critical', 'high', 'medium', 'low'] as Importance[]).map((value) => (
+          <Check
+            key={value}
+            label={{ critical: '重大', high: '重要', medium: '一般', low: '次要' }[value]}
+            checked={filters.importance.has(value)}
+            onChange={() => onChange({ ...filters, importance: toggled(filters.importance, value) })}
+          />
+        ))}
+      </FilterGroup>
+
+      <FilterGroup title="可信度">
+        {(['high', 'medium', 'low'] as Credibility[]).map((value) => (
+          <Check
+            key={value}
+            label={{ high: '较高', medium: '一般', low: '存疑' }[value]}
+            checked={filters.credibility.has(value)}
+            onChange={() => onChange({ ...filters, credibility: toggled(filters.credibility, value) })}
+          />
+        ))}
+      </FilterGroup>
+
+      <FilterGroup title="语言">
+        <Check
+          label="中文"
+          checked={filters.languages.has('zh')}
+          onChange={() => onChange({ ...filters, languages: toggled(filters.languages, 'zh') })}
+        />
+        <Check
+          label="英文"
+          checked={filters.languages.has('en')}
+          onChange={() => onChange({ ...filters, languages: toggled(filters.languages, 'en') })}
+        />
+      </FilterGroup>
+
+      <FilterGroup title="标签">
+        <input
+          value={filters.tagsText}
+          onChange={(e) => onChange({ ...filters, tagsText: e.target.value })}
+          placeholder="多个标签用逗号分隔"
+          className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none focus:border-slate-500 dark:border-slate-700 dark:bg-slate-900"
+        />
+      </FilterGroup>
+
+      <Check
+        label="仅看新增"
+        checked={filters.isNewOnly}
+        onChange={() => onChange({ ...filters, isNewOnly: !filters.isNewOnly })}
+      />
+    </div>
+  )
+}
+
+function FilterGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <fieldset className="mb-4">
+      <legend className="mb-1.5 text-xs font-medium text-slate-500">{title}</legend>
+      <div className="space-y-1">{children}</div>
+    </fieldset>
+  )
+}
+
+function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: () => void }) {
+  return (
+    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+      <input type="checkbox" checked={checked} onChange={onChange} className="accent-slate-800" />
+      {label}
+    </label>
+  )
+}
+
+function LoadMore({ hasMore, loading, onLoad }: { hasMore: boolean; loading: boolean; onLoad: () => void }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const node = ref.current
+    if (!node || !hasMore || loading) return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) onLoad()
+      },
+      { rootMargin: '300px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [hasMore, loading, onLoad])
+
+  if (!hasMore && !loading) return null
+  return (
+    <div ref={ref} className="py-6 text-center">
+      <button
+        onClick={onLoad}
+        disabled={loading}
+        className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-500 disabled:opacity-50 dark:border-slate-700"
+      >
+        {loading ? '加载中…' : '加载更多'}
+      </button>
+    </div>
+  )
+}
+
+function matchesFilters(item: SearchResultItem, f: ResultFilters): boolean {
+  if (f.sources?.length && !f.sources.includes(item.sourceId)) return false
+  if (f.importance?.length && (!item.importance || !f.importance.includes(item.importance))) return false
+  if (f.credibility?.length && !f.credibility.includes(item.credibility)) return false
+  if (f.languages?.length) {
+    if (item.language !== 'mixed' && !f.languages.includes(item.language)) return false
+  }
+  if (f.tags?.length && !item.tags.some((tag) => f.tags!.includes(tag))) return false
+  if (f.isNew && !item.isNew) return false
+  const timestamp = item.publishedAt ?? item.createdAt
+  if (f.from != null && timestamp < f.from) return false
+  if (f.to != null && timestamp > f.to) return false
+  return true
+}
+
+function sortItems(items: SearchResultItem[], sort: ResultSort): SearchResultItem[] {
+  if (sort === 'score') return items
+  const sorted = [...items]
+  switch (sort) {
+    case 'time':
+      sorted.sort((a, b) => (b.publishedAt ?? b.createdAt) - (a.publishedAt ?? a.createdAt))
+      break
+    case 'heat':
+      sorted.sort((a, b) => b.heatScore - a.heatScore || (b.id ?? 0) - (a.id ?? 0))
+      break
+    case 'relevance':
+      sorted.sort((a, b) => b.relevance - a.relevance || (b.id ?? 0) - (a.id ?? 0))
+      break
+    case 'importance':
+      sorted.sort(
+        (a, b) =>
+          IMPORTANCE_ORDER[b.importance ?? 'low'] - IMPORTANCE_ORDER[a.importance ?? 'low'] ||
+          (b.id ?? 0) - (a.id ?? 0),
+      )
+      break
+    case 'credibility':
+      sorted.sort((a, b) => CRED_ORDER[b.credibility] - CRED_ORDER[a.credibility] || (b.id ?? 0) - (a.id ?? 0))
+      break
+  }
+  return sorted
+}
+
+function resultKey(item: SearchResultItem): string {
+  try {
+    const url = new URL(item.url)
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(utm_|spm$|from$|ref$|source$|share_|fbclid$|gclid$)/i.test(key)) url.searchParams.delete(key)
+    }
+    url.hash = ''
+    url.searchParams.sort()
+    return `${url.hostname.replace(/^www\./, '')}${url.pathname.replace(/\/$/, '')}?${url.searchParams}`
+  } catch {
+    return item.url
+  }
+}
+
+function mergePartialResults(
+  previous: SearchResultItem[],
+  incoming: PartialSearchResult[],
+): SearchResultItem[] {
+  const known = new Set(previous.map(resultKey))
+  const fresh: SearchResultItem[] = []
+  for (const item of incoming) {
+    const provisional: SearchResultItem = {
+      id: null,
+      sourceId: item.sourceId,
+      title: item.title,
+      url: item.url,
+      snippet: item.snippet ?? null,
+      author: item.author ?? null,
+      publishedAt: item.publishedAt ?? null,
+      metrics: item.metrics ?? null,
+      crossRefs: 1,
+      alsoFrom: [],
+      relevance: 0,
+      importance: null,
+      credibility: 'medium',
+      credibilityReasons: ['实时结果，等待去重与分析'],
+      tags: [],
+      language: item.language,
+      heatScore: 0.5,
+      score: 0,
+      aiStatus: 'skipped',
+      isNew: false,
+      createdAt: item.createdAt,
+    }
+    const key = resultKey(provisional)
+    if (known.has(key)) continue
+    known.add(key)
+    fresh.push(provisional)
+  }
+  // 新到达的源插在顶部；正式 search:ranked 到达后整批替换为去重初排结果。
+  return [...fresh, ...previous]
+}
+
+function parseTags(value: string): string[] {
+  return [...new Set(value.split(/[,，]/).map((x) => x.trim()).filter(Boolean))]
+}
+
+function serializableFilters(filters: ResultFilters): string {
+  return JSON.stringify(filters)
+}
+
+function activeFilterCount(filters: FiltersState): number {
+  return (
+    filters.sources.size +
+    filters.importance.size +
+    filters.credibility.size +
+    filters.languages.size +
+    (filters.timeRange === 'all' ? 0 : 1) +
+    (filters.isNewOnly ? 1 : 0) +
+    parseTags(filters.tagsText).length
+  )
+}
+
+function toggled<T>(source: Set<T>, value: T): Set<T> {
+  const next = new Set(source)
+  if (next.has(value)) next.delete(value)
+  else next.add(value)
+  return next
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 重排时把初排算出的 alsoFrom 带过去 —— 它不在库里，只存在于本次会话。 */
 function alsoFromOf(prev: SearchResultItem[], s: SearchResultItem): string[] {
   const hit = prev.find((p) => (s.id != null && p.id === s.id) || p.url === s.url)
   return hit?.alsoFrom ?? s.alsoFrom ?? []

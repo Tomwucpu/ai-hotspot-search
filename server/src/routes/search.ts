@@ -9,17 +9,43 @@ import { rateLimiter } from '../http/rateLimiter.js'
 import { providers } from '../providers/index.js'
 import { queue } from '../jobs/queue.js'
 import { loadSummary } from '../ai/summarize.js'
+import { toHalfWidth } from '../lib/text.js'
 
 export { toResultDto, type ResultDto } from '../pipeline/dto.js'
 
 const SORTS = {
   score: 'r.score DESC, r.id DESC',
   time: 'COALESCE(r.published_at, r.created_at) DESC, r.id DESC',
-  relevance: 'r.relevance DESC, r.id DESC',
+  relevance: 'COALESCE(r.relevance, 0) DESC, r.id DESC',
   credibility: `CASE r.credibility WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END DESC, r.id DESC`,
   importance: `CASE r.importance WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END DESC, r.id DESC`,
-  heat: 'r.cross_refs DESC, r.score DESC, r.id DESC',
+  heat: 'r.heat_score DESC, r.id DESC',
 } as const
+
+type Sort = keyof typeof SORTS
+
+interface ResultQuery {
+  sort: Sort
+  sources?: string
+  importance?: string
+  credibility?: string
+  tags?: string
+  language?: string
+  keywordId?: number
+  runId?: number
+  from?: number
+  to?: number
+  isNew?: 'true' | 'false'
+  q?: string
+  dedupe: 'true' | 'false'
+  cursor?: string
+  limit: number
+}
+
+interface ResultPage {
+  items: ReturnType<typeof toResultDto>[]
+  nextCursor: string | null
+}
 
 export const searchRoutes = new Hono()
   /**
@@ -41,14 +67,9 @@ export const searchRoutes = new Hono()
       const { q, mode, providers: ps, limit } = c.req.valid('query')
 
       if (mode === 'local') {
-        // 站内 FTS5：<50ms、零成本。trigram 分词器对中文有效。
-        const rows = sql<ResultRow>(
-          `SELECT r.* FROM results r
-             JOIN results_fts f ON f.rowid = r.id
-            WHERE results_fts MATCH ?
-            ORDER BY r.score DESC, r.id DESC LIMIT ?`,
-        ).all(q, limit)
-        return c.json({ mode, items: rows.map(toResultDto) })
+        // 与 /results 共用一份全文检索实现，避免短词、引号和去重语义在两个入口分叉。
+        const page = queryResults({ sort: 'score', q, dedupe: 'true', limit })
+        return c.json({ mode, items: page.items, nextCursor: page.nextCursor })
       }
 
       const outcome = await runSearch({
@@ -74,102 +95,21 @@ export const searchRoutes = new Hono()
         importance: z.string().optional(),
         credibility: z.string().optional(),
         tags: z.string().optional(),
+        language: z.string().optional(),
         keywordId: z.coerce.number().int().optional(),
         runId: z.coerce.number().int().optional(),
         from: z.coerce.number().int().optional(),
         to: z.coerce.number().int().optional(),
         isNew: z.enum(['true', 'false']).optional(),
         q: z.string().optional(),
+        /** 站内搜索默认开启：同一 URL 被定时抓取多次时只展示最优的一条。 */
+        dedupe: z.enum(['true', 'false']).default('false'),
         cursor: z.string().optional(),
         limit: z.coerce.number().int().min(1).max(100).default(20),
       }),
     ),
     (c) => {
-      const v = c.req.valid('query')
-      const where: string[] = []
-      const params: unknown[] = []
-
-      if (v.sources) {
-        const list = v.sources.split(',')
-        where.push(`r.source_id IN (${list.map(() => '?').join(',')})`)
-        params.push(...list)
-      }
-      if (v.importance) {
-        const list = v.importance.split(',')
-        where.push(`r.importance IN (${list.map(() => '?').join(',')})`)
-        params.push(...list)
-      }
-      if (v.credibility) {
-        const list = v.credibility.split(',')
-        where.push(`r.credibility IN (${list.map(() => '?').join(',')})`)
-        params.push(...list)
-      }
-      if (v.tags) {
-        // tags 是 JSON 数组列，用 json_each 展开后判交集。
-        // 命中任意一个即可（OR 语义）—— 标签筛选是「缩小到我关心的几个方向」，
-        // 要求同时命中多个标签几乎永远筛出空列表。
-        const list = v.tags.split(',')
-        where.push(
-          `EXISTS (SELECT 1 FROM json_each(r.tags) WHERE json_each.value IN (${list
-            .map(() => '?')
-            .join(',')}))`,
-        )
-        params.push(...list)
-      }
-      if (v.keywordId) {
-        where.push(`r.run_id IN (SELECT id FROM search_runs WHERE keyword_id = ?)`)
-        params.push(v.keywordId)
-      }
-      if (v.runId) {
-        where.push(`r.run_id = ?`)
-        params.push(v.runId)
-      }
-      if (v.from) {
-        where.push(`COALESCE(r.published_at, r.created_at) >= ?`)
-        params.push(v.from)
-      }
-      if (v.to) {
-        where.push(`COALESCE(r.published_at, r.created_at) <= ?`)
-        params.push(v.to)
-      }
-      if (v.isNew) {
-        where.push(`r.is_new = ?`)
-        params.push(v.isNew === 'true' ? 1 : 0)
-      }
-
-      let join = ''
-      if (v.q) {
-        join = `JOIN results_fts f ON f.rowid = r.id`
-        where.push(`results_fts MATCH ?`)
-        params.push(v.q)
-      }
-
-      /**
-       * 游标分页而非 offset：score 会被 AI 异步写回改变，
-       * offset 在翻页过程中会导致条目重复或整条跳过。
-       * 游标编码 (排序值, id)，保证严格单调。
-       */
-      const cursor = decodeCursor(v.cursor)
-      if (cursor) {
-        const cmp = cursorPredicate(v.sort)
-        where.push(cmp.sql)
-        params.push(...cmp.params(cursor))
-      }
-
-      const rows = sql<ResultRow>(
-        `SELECT r.* FROM results r ${join}
-         ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-         ORDER BY ${SORTS[v.sort]} LIMIT ?`,
-      ).all(...params, v.limit + 1)
-
-      const hasMore = rows.length > v.limit
-      const page = hasMore ? rows.slice(0, v.limit) : rows
-      const last = page[page.length - 1]
-
-      return c.json({
-        items: page.map(toResultDto),
-        nextCursor: hasMore && last ? encodeCursor(sortValue(last, v.sort), last.id) : null,
-      })
+      return c.json(queryResults(c.req.valid('query')))
     },
   )
 
@@ -218,11 +158,11 @@ export const searchRoutes = new Hono()
 function sortValue(r: ResultRow, sort: keyof typeof SORTS): number {
   switch (sort) {
     case 'time':
-      return r.published_at ?? 0
+      return r.published_at ?? r.created_at
     case 'relevance':
       return r.relevance ?? 0
     case 'heat':
-      return r.cross_refs
+      return r.heat_score
     case 'credibility':
       return r.credibility === 'high' ? 3 : r.credibility === 'medium' ? 2 : 1
     case 'importance':
@@ -256,8 +196,8 @@ function cursorPredicate(sort: keyof typeof SORTS): {
   const expr: Record<keyof typeof SORTS, string> = {
     score: 'r.score',
     time: 'COALESCE(r.published_at, r.created_at)',
-    relevance: 'r.relevance',
-    heat: 'r.cross_refs',
+    relevance: 'COALESCE(r.relevance, 0)',
+    heat: 'r.heat_score',
     credibility: `CASE r.credibility WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END`,
     importance: `CASE r.importance WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END`,
   }
@@ -266,4 +206,147 @@ function cursorPredicate(sort: keyof typeof SORTS): {
     sql: `(${e} < ? OR (${e} = ? AND r.id < ?))`,
     params: (c) => [c.value, c.value, c.id],
   }
+}
+
+/**
+ * 多维筛选 + FTS5 + 游标分页的唯一实现。
+ *
+ * dedupe=true 时先在过滤后的集合内按 url_hash 选出排序最优的一行，再套游标。
+ * 否则一个每 30 分钟执行的关键词会把同一篇文章重复几十次，站内搜索几乎不可读。
+ */
+function queryResults(v: ResultQuery): ResultPage {
+  const where: string[] = []
+  const params: unknown[] = []
+
+  addInFilter(where, params, 'r.source_id', csv(v.sources))
+  addInFilter(where, params, 'r.importance', csv(v.importance))
+  addInFilter(where, params, 'r.credibility', csv(v.credibility))
+
+  const languages = csv(v.language)
+  if (languages.length) {
+    const values = [...languages]
+    if (languages.some((x) => x === 'zh' || x === 'en')) values.push('mixed')
+    addInFilter(where, params, 'r.language', [...new Set(values)])
+  }
+
+  const tags = csv(v.tags)
+  if (tags.length) {
+    // 命中任意一个标签即可（OR 语义）。json_valid 防止历史脏数据让整次查询报错。
+    where.push(
+      `EXISTS (
+         SELECT 1 FROM json_each(CASE WHEN json_valid(r.tags) THEN r.tags ELSE '[]' END)
+          WHERE json_each.value IN (${tags.map(() => '?').join(',')})
+       )`,
+    )
+    params.push(...tags)
+  }
+  if (v.keywordId !== undefined) {
+    where.push(`r.run_id IN (SELECT id FROM search_runs WHERE keyword_id = ?)`)
+    params.push(v.keywordId)
+  }
+  if (v.runId !== undefined) {
+    where.push(`r.run_id = ?`)
+    params.push(v.runId)
+  }
+  if (v.from !== undefined) {
+    where.push(`COALESCE(r.published_at, r.created_at) >= ?`)
+    params.push(v.from)
+  }
+  if (v.to !== undefined) {
+    where.push(`COALESCE(r.published_at, r.created_at) <= ?`)
+    params.push(v.to)
+  }
+  if (v.isNew !== undefined) {
+    where.push(`r.is_new = ?`)
+    params.push(v.isNew === 'true' ? 1 : 0)
+  }
+
+  let join = ''
+  const text = buildTextSearch(v.q)
+  if (text?.kind === 'fts') {
+    join = `JOIN results_fts f ON f.rowid = r.id`
+    where.push(`results_fts MATCH ?`)
+    params.push(text.query)
+  } else if (text?.kind === 'like') {
+    for (const term of text.terms) {
+      where.push(`(r.title LIKE ? ESCAPE '\\' OR COALESCE(r.snippet, '') LIKE ? ESCAPE '\\')`)
+      const pattern = `%${escapeLike(term)}%`
+      params.push(pattern, pattern)
+    }
+  }
+
+  const cursor = decodeCursor(v.cursor)
+  const cursorWhere: string[] = []
+  const cursorParams: unknown[] = []
+  if (cursor) {
+    const cmp = cursorPredicate(v.sort)
+    cursorWhere.push(cmp.sql)
+    cursorParams.push(...cmp.params(cursor))
+  }
+
+  const baseWhere = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const pageWhere = cursorWhere.length ? `WHERE ${cursorWhere.join(' AND ')}` : ''
+  const query =
+    v.dedupe === 'true'
+      ? `WITH filtered AS (
+           SELECT r.*,
+                  ROW_NUMBER() OVER (PARTITION BY r.url_hash ORDER BY ${SORTS[v.sort]}) AS _url_rank
+             FROM results r ${join} ${baseWhere}
+         ), picked AS (
+           SELECT * FROM filtered WHERE _url_rank = 1
+         )
+         SELECT r.* FROM picked r ${pageWhere}
+         ORDER BY ${SORTS[v.sort]} LIMIT ?`
+      : `SELECT r.* FROM results r ${join} ${baseWhere}
+         ${cursorWhere.length ? `${where.length ? 'AND' : 'WHERE'} ${cursorWhere.join(' AND ')}` : ''}
+         ORDER BY ${SORTS[v.sort]} LIMIT ?`
+
+  const rows = sql<ResultRow>(query).all(...params, ...cursorParams, v.limit + 1)
+  const hasMore = rows.length > v.limit
+  const page = hasMore ? rows.slice(0, v.limit) : rows
+  const last = page[page.length - 1]
+
+  return {
+    items: page.map(toResultDto),
+    nextCursor: hasMore && last ? encodeCursor(sortValue(last, v.sort), last.id) : null,
+  }
+}
+
+function csv(value: string | undefined): string[] {
+  return value
+    ? [...new Set(value.split(',').map((x) => x.trim()).filter(Boolean))]
+    : []
+}
+
+function addInFilter(where: string[], params: unknown[], column: string, values: string[]): void {
+  if (!values.length) return
+  where.push(`${column} IN (${values.map(() => '?').join(',')})`)
+  params.push(...values)
+}
+
+type TextSearch = { kind: 'fts'; query: string } | { kind: 'like'; terms: string[] }
+
+/**
+ * FTS5 的 trigram tokenizer 无法检索少于 3 个字符的 token；用户输入也不能原样
+ * 交给 MATCH（引号、OR、减号都带语法含义）。长词逐项加引号走 FTS，含短词则
+ * 退回 LIKE AND，保证「AI」「大 模型」这类常见查询也能命中且不会抛语法错误。
+ */
+function buildTextSearch(raw: string | undefined): TextSearch | null {
+  const normalized = toHalfWidth(raw ?? '')
+    // 引号、布尔词等是 MATCH 语法，但在搜索框里应当按普通文本处理。
+    .replace(/["'“”‘’()]/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+  if (!normalized) return null
+  const terms = normalized.split(' ').filter((term) => term && !/^(AND|OR|NOT)$/i.test(term))
+  if (!terms.length) return null
+  if (terms.some((term) => [...term].length < 3)) return { kind: 'like', terms }
+  return {
+    kind: 'fts',
+    query: terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' AND '),
+  }
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`)
 }

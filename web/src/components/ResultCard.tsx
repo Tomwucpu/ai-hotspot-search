@@ -33,9 +33,21 @@ function metricsText(m: Record<string, number> | null): string {
   return parts.join(' · ')
 }
 
-export function ResultCard({ item, index }: { item: SearchResultItem; index: number }) {
+export function ResultCard({
+  item,
+  index,
+  highlighted = false,
+}: {
+  item: SearchResultItem
+  index: number
+  highlighted?: boolean
+}) {
   return (
-    <article className="group border-b border-slate-200 py-4 dark:border-slate-800">
+    <article
+      className={`group border-b border-slate-200 px-2 py-4 transition-colors dark:border-slate-800 ${
+        highlighted ? 'bg-sky-50/70 dark:bg-sky-950/20' : ''
+      }`}
+    >
       <div className="flex gap-3">
         <span className="w-6 shrink-0 pt-1 text-right text-sm tabular-nums text-slate-400">
           {index}
@@ -50,6 +62,18 @@ export function ResultCard({ item, index }: { item: SearchResultItem; index: num
             >
               {SOURCE_LABEL[item.sourceId] ?? item.sourceId}
             </span>
+
+            {highlighted && (
+              <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-medium text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+                本次实时
+              </span>
+            )}
+
+            {item.isNew && (
+              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                新增
+              </span>
+            )}
 
             {/* AI 重要性分级。critical 才用实心色块，否则一屏彩色标签等于没分级 */}
             {item.importance && (
@@ -67,8 +91,8 @@ export function ResultCard({ item, index }: { item: SearchResultItem; index: num
               </span>
             )}
 
-            {item.publishedAt && (
-              <span className="text-xs text-slate-500">{relTime(item.publishedAt)}</span>
+            {(item.publishedAt || item.createdAt) && (
+              <span className="text-xs text-slate-500">{relTime(item.publishedAt ?? item.createdAt)}</span>
             )}
             {item.metrics && (
               <span className="text-xs text-slate-500">{metricsText(item.metrics)}</span>

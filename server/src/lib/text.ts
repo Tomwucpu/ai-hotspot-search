@@ -88,3 +88,22 @@ export function stripHtml(s: string | undefined | null): string {
     .replace(/\s+/g, ' ')
     .trim()
 }
+
+export type TextLanguage = 'zh' | 'en' | 'mixed'
+
+/**
+ * 轻量内容语种识别，用于展示层筛选，不参与 Query Expansion。
+ * 只看来源会把 Bing 的中英文结果混在一起；这里按中文字符与拉丁词的占比判断。
+ */
+export function detectLanguage(input: string): TextLanguage {
+  const text = stripHtml(input)
+  const zhChars = text.match(/[\p{Script=Han}]/gu)?.length ?? 0
+  const enWords = text.match(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g)?.length ?? 0
+
+  if (zhChars === 0 && enWords === 0) return 'mixed'
+  if (zhChars === 0) return 'en'
+  if (enWords === 0) return 'zh'
+  if (zhChars >= Math.max(4, enWords * 2)) return 'zh'
+  if (enWords >= Math.max(3, zhChars * 2)) return 'en'
+  return 'mixed'
+}

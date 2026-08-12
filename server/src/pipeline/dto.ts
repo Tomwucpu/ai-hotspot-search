@@ -1,4 +1,6 @@
 import { sql } from '../db/index.js'
+import { detectLanguage, type TextLanguage } from '../lib/text.js'
+import type { CredLevel, Importance } from './rank.js'
 
 /**
  * results 行 ↔ 前端 DTO。
@@ -25,7 +27,10 @@ export interface ResultRow {
   credibility: string | null
   credibility_reasons: string | null
   tags: string | null
+  language: string | null
+  heat_score: number
   score: number
+  created_at: number
 }
 
 export interface ResultDto {
@@ -40,16 +45,21 @@ export interface ResultDto {
   metrics: Record<string, number> | null
   crossRefs: number
   isNew: boolean
-  aiStatus: string
-  relevance: number | null
-  importance: string | null
-  credibility: string | null
+  aiStatus: 'pending' | 'done' | 'failed' | 'skipped'
+  relevance: number
+  importance: Importance | null
+  credibility: CredLevel
   credibilityReasons: string[]
   tags: string[]
+  language: TextLanguage
+  heatScore: number
   score: number
+  createdAt: number
+  /** 跨源成员没有逐条落库，历史 DTO 只能保留客观的 crossRefs，来源列表留空。 */
+  alsoFrom: string[]
 }
 
-/** JSON 列在这里统一解开，前端不碰字符串。解析失败给空数组而不是抛。 */
+/** JSON 列在这里统一解开，前端不碰字符串。解析失败给空值而不是抛。 */
 function jsonArray(s: string | null): string[] {
   if (!s) return []
   try {
@@ -57,6 +67,16 @@ function jsonArray(s: string | null): string[] {
     return Array.isArray(v) ? (v as string[]) : []
   } catch {
     return []
+  }
+}
+
+function jsonObject(s: string | null): Record<string, number> | null {
+  if (!s) return null
+  try {
+    const v = JSON.parse(s) as unknown
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, number>) : null
+  } catch {
+    return null
   }
 }
 
@@ -70,16 +90,20 @@ export function toResultDto(r: ResultRow): ResultDto {
     snippet: r.snippet,
     author: r.author,
     publishedAt: r.published_at,
-    metrics: r.metrics ? (JSON.parse(r.metrics) as Record<string, number>) : null,
+    metrics: jsonObject(r.metrics),
     crossRefs: r.cross_refs,
     isNew: !!r.is_new,
-    aiStatus: r.ai_status,
-    relevance: r.relevance,
-    importance: r.importance,
-    credibility: r.credibility,
+    aiStatus: r.ai_status as ResultDto['aiStatus'],
+    relevance: r.relevance ?? 0,
+    importance: r.importance as Importance | null,
+    credibility: (r.credibility as CredLevel | null) ?? 'medium',
     credibilityReasons: jsonArray(r.credibility_reasons),
     tags: jsonArray(r.tags),
+    language: (r.language as TextLanguage | null) ?? detectLanguage(`${r.title}\n${r.snippet ?? ''}`),
+    heatScore: r.heat_score,
     score: r.score,
+    createdAt: r.created_at,
+    alsoFrom: [],
   }
 }
 

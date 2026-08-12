@@ -25,6 +25,8 @@ export interface RankedResult extends RawResult {
   relevance: number // 0-100，M1 为规则分；M2 由 AI 覆写
   credibility: CredLevel
   credibilityReasons: string[]
+  /** 源内归一后的互动热度 0-1，可跨源比较。 */
+  heatScore: number
   baseScore: number
   /** results 表的行 id，落库后回填 —— AI 评估要靠它把评分写回对应行 */
   rowId?: number
@@ -114,6 +116,7 @@ export function dedupe(results: RawResult[]): RankedResult[] {
       relevance: 0,
       credibility: 'medium',
       credibilityReasons: [],
+      heatScore: 0.5,
       baseScore: 0,
     })
   }
@@ -254,11 +257,20 @@ const clamp01 = (n: number) => Math.max(0, Math.min(1, n))
  * 这样「AI 评分到达」引起的排序变化就只来自 AI 真正改变的那部分。
  */
 export function scoreAll(items: ScoreInput[], nowMs = Date.now()): number[] {
+  return scoreAllWithHeat(items, heatAll(items), nowMs)
+}
+
+/** 源内 z-score 归一后的互动热度，供单独的“热度排序”持久化使用。 */
+export function heatAll(items: ScoreInput[]): number[] {
   const eng = normalizedEngagement(items)
+  return items.map((it) => eng.get(it) ?? 0.5)
+}
+
+function scoreAllWithHeat(items: ScoreInput[], heat: number[], nowMs: number): number[] {
   const w = config.scoreWeights
 
-  return items.map((it) => {
-    const e = eng.get(it) ?? 0.5
+  return items.map((it, i) => {
+    const e = heat[i] ?? 0.5
     return (
       w.relevance * clamp01(it.relevance / 100) +
       w.importance * (it.importance ? IMPORTANCE_WEIGHT[it.importance] : ruleImportance(it, e)) +
@@ -284,8 +296,7 @@ export function rank(items: RankedResult[], query: string, nowMs = Date.now()): 
 
   // 初排时三个 AI 分量都还没有，一律走规则兜底：这里不传 importance/credibility，
   // scoreAll 内部会用 ruleImportance 与 assessCredibility 的细粒度数值。
-  const scores = scoreAll(
-    items.map((it) => ({
+  const inputs = items.map((it) => ({
       sourceId: it.sourceId,
       title: it.title,
       url: it.url,
@@ -293,10 +304,13 @@ export function rank(items: RankedResult[], query: string, nowMs = Date.now()): 
       metrics: it.metrics,
       crossRefs: it.crossRefs,
       relevance: it.relevance,
-    })),
-    nowMs,
-  )
-  items.forEach((it, i) => (it.baseScore = scores[i]!))
+    }))
+  const heat = heatAll(inputs)
+  const scores = scoreAllWithHeat(inputs, heat, nowMs)
+  items.forEach((it, i) => {
+    it.heatScore = heat[i]!
+    it.baseScore = scores[i]!
+  })
 
   return items.sort((a, b) => b.baseScore - a.baseScore)
 }

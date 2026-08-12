@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeKeyword, normalizeUrl, hashUrl, titleFingerprint, jaccard, trigrams } from '../src/lib/text.js'
+import { detectLanguage, normalizeKeyword, normalizeUrl, hashUrl, titleFingerprint, jaccard, trigrams } from '../src/lib/text.js'
 import { dedupe, rank, ruleRelevance, assessCredibility } from '../src/pipeline/rank.js'
 import type { RawResult } from '../src/providers/types.js'
 
@@ -14,6 +14,14 @@ describe('关键词规范化（决策1 的地基）', () => {
     expect(normalizeKeyword('SORA')).toBe('sora')
     expect(normalizeKeyword('大　模型')).toBe('大 模型') // 全角空格 → 半角
     expect(normalizeKeyword('AI   热点')).toBe('ai 热点')
+  })
+})
+
+describe('内容语种识别（M3 筛选）', () => {
+  it('中文、英文与混合内容可区分', () => {
+    expect(detectLanguage('大模型推理迎来新突破')).toBe('zh')
+    expect(detectLanguage('New reasoning model released today')).toBe('en')
+    expect(detectLanguage('OpenAI 发布 GPT-5 API')).toBe('mixed')
   })
 })
 

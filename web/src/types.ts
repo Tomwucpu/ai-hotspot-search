@@ -6,6 +6,7 @@ export type AiStatus = 'pending' | 'done' | 'failed' | 'skipped'
 
 export interface SearchResultItem {
   id?: number | null
+  runId?: number
   rank?: number
   sourceId: string
   title: string
@@ -21,8 +22,43 @@ export interface SearchResultItem {
   credibility: Credibility
   credibilityReasons: string[]
   tags: string[]
+  language: 'zh' | 'en' | 'mixed'
+  /** 源内归一互动热度 0-1；与交叉印证数是两个独立维度。 */
+  heatScore: number
   score: number
   aiStatus: AiStatus
+  isNew: boolean
+  createdAt: number
+}
+
+export type ResultSort = 'score' | 'time' | 'heat' | 'relevance' | 'importance' | 'credibility'
+
+export interface ResultFilters {
+  sources?: string[]
+  importance?: Importance[]
+  credibility?: Credibility[]
+  tags?: string[]
+  languages?: Array<'zh' | 'en'>
+  from?: number
+  to?: number
+  isNew?: boolean
+}
+
+export interface ResultPage {
+  items: SearchResultItem[]
+  nextCursor: string | null
+}
+
+export interface PartialSearchResult {
+  sourceId: string
+  title: string
+  url: string
+  snippet?: string
+  author?: string
+  publishedAt?: number
+  metrics?: Record<string, number>
+  language: 'zh' | 'en' | 'mixed'
+  createdAt: number
 }
 
 export interface SourceStat {
@@ -45,7 +81,7 @@ export interface Summary {
 
 export type ServerMessage =
   | { type: 'search:expanded'; requestId: string; zh: string[]; en: string[]; intent: string; origin: string }
-  | { type: 'search:partial'; requestId: string; sourceId: string; count: number; results: unknown[] }
+  | { type: 'search:partial'; requestId: string; sourceId: string; count: number; results: PartialSearchResult[] }
   | {
       type: 'search:ranked'
       requestId: string

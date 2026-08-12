@@ -1,4 +1,6 @@
 import type { WSContext } from 'hono/ws'
+import type { RawResult } from '../providers/types.js'
+import type { TextLanguage } from '../lib/text.js'
 
 /**
  * server → client 消息。
@@ -12,7 +14,13 @@ import type { WSContext } from 'hono/ws'
  */
 export type ServerMessage =
   | { type: 'search:expanded'; requestId: string; zh: string[]; en: string[]; intent: string; origin: string }
-  | { type: 'search:partial'; requestId: string; sourceId: string; count: number; results: unknown[] }
+  | {
+      type: 'search:partial'
+      requestId: string
+      sourceId: string
+      count: number
+      results: Array<RawResult & { language: TextLanguage; createdAt: number }>
+    }
   | { type: 'search:ranked'; requestId: string; runId: number; results: unknown[]; stats: unknown }
   | { type: 'search:scored'; requestId: string; runId: number; results: unknown[] }
   | { type: 'search:summary'; requestId: string; delta: string }

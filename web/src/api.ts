@@ -1,4 +1,13 @@
-import type { Keyword, ProviderInfo, Summary, Usage } from './types'
+import type {
+  Keyword,
+  ProviderInfo,
+  ResultFilters,
+  ResultPage,
+  ResultSort,
+  SearchResultItem,
+  Summary,
+  Usage,
+} from './types'
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -52,5 +61,33 @@ export const api = {
 
   /** 站内 FTS5 检索：<50ms、零成本，用于回车后先秒出结果 */
   localSearch: (q: string, limit = 20) =>
-    req<{ items: unknown[] }>(`/api/search?mode=local&q=${encodeURIComponent(q)}&limit=${limit}`),
+    req<{ items: SearchResultItem[]; nextCursor: string | null }>(
+      `/api/search?mode=local&q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+
+  /** 多维筛选 + 排序 + 游标分页。站内搜索默认按稳定 URL 折叠历史重复项。 */
+  results: (input: {
+    q?: string
+    sort?: ResultSort
+    filters?: ResultFilters
+    cursor?: string | null
+    limit?: number
+    dedupe?: boolean
+  }) => {
+    const p = new URLSearchParams()
+    if (input.q?.trim()) p.set('q', input.q.trim())
+    if (input.sort) p.set('sort', input.sort)
+    if (input.filters?.sources?.length) p.set('sources', input.filters.sources.join(','))
+    if (input.filters?.importance?.length) p.set('importance', input.filters.importance.join(','))
+    if (input.filters?.credibility?.length) p.set('credibility', input.filters.credibility.join(','))
+    if (input.filters?.tags?.length) p.set('tags', input.filters.tags.join(','))
+    if (input.filters?.languages?.length) p.set('language', input.filters.languages.join(','))
+    if (input.filters?.from != null) p.set('from', String(input.filters.from))
+    if (input.filters?.to != null) p.set('to', String(input.filters.to))
+    if (input.filters?.isNew != null) p.set('isNew', String(input.filters.isNew))
+    if (input.cursor) p.set('cursor', input.cursor)
+    p.set('limit', String(input.limit ?? 20))
+    p.set('dedupe', String(input.dedupe ?? true))
+    return req<ResultPage>(`/api/results?${p}`)
+  },
 }
