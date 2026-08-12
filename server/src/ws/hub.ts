@@ -1,12 +1,25 @@
 import type { WSContext } from 'hono/ws'
 
-/** server → client 消息。与 PLAN 第五节的协议一致。 */
+/**
+ * server → client 消息。
+ *
+ * 与 PLAN 第五节的协议一致，M2 补了三条：
+ *  - `search:scored`  —— AI 评分到达后的重排列表。PLAN 把它归在 `search:ranked` 下，
+ *    但架构图里「初排」与「重排」是两个独立的推送点，合成一条前端就分不清
+ *    收到的是规则分还是 AI 分，也就没法决定要不要显示骨架屏。
+ *  - `search:summary:done` —— themes/timeline 这些结构化字段没法按 token 流式给。
+ *  - `ai:status` —— 降级要让用户知道，否则「怎么没有 AI 评分」无从解释。
+ */
 export type ServerMessage =
+  | { type: 'search:expanded'; requestId: string; zh: string[]; en: string[]; intent: string; origin: string }
   | { type: 'search:partial'; requestId: string; sourceId: string; count: number; results: unknown[] }
-  | { type: 'search:ranked'; requestId: string; runId: number; results: unknown[] }
+  | { type: 'search:ranked'; requestId: string; runId: number; results: unknown[]; stats: unknown }
+  | { type: 'search:scored'; requestId: string; runId: number; results: unknown[] }
   | { type: 'search:summary'; requestId: string; delta: string }
+  | { type: 'search:summary:done'; requestId: string; summary: unknown; reused: boolean }
   | { type: 'search:done'; requestId: string; runId: number; stats: unknown }
   | { type: 'search:error'; requestId: string; message: string }
+  | { type: 'ai:status'; requestId?: string; available: boolean; reason?: string; text?: string }
   | { type: 'provider:status'; sourceId: string; status: string; detail?: string }
   | { type: 'keyword:update'; keywordId: number; keywordText: string; newCount: number; topItems: unknown[] }
   | { type: 'pong'; t: number }

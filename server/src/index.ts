@@ -8,11 +8,14 @@ import { randomUUID } from 'node:crypto'
 import { config } from './config.js'
 import { ensureSchema } from './db/index.js'
 import { keywordRoutes } from './routes/keywords.js'
-import { searchRoutes, toResultDto } from './routes/search.js'
+import { searchRoutes } from './routes/search.js'
+import { usageRoutes } from './routes/usage.js'
 import { runSearch } from './pipeline/search.js'
+import { toResultDto } from './pipeline/dto.js'
+import { analyzeRun } from './ai/analyze.js'
+import { startBatchRunner } from './ai/batch.js'
 import { startScheduler, startWorker } from './jobs/worker.js'
 import { hub, type ClientMessage } from './ws/hub.js'
-import { rank, dedupe } from './pipeline/rank.js'
 
 ensureSchema()
 
@@ -26,11 +29,12 @@ const api = app
   .get('/api/health', (c) => c.json({ ok: true, ws: hub.size, at: Date.now() }))
   .route('/api/keywords', keywordRoutes)
   .route('/api', searchRoutes)
+  .route('/api', usageRoutes)
 
 /**
  * WS 主通道。分阶段推送是这个产品体验的关键：
- * HN/掘金 ~500ms、Bing 2–4s、arXiv 可能 30s。等全部到齐再返回，
- * 用户会对着空屏幕干等十几秒。
+ * HN/掘金 ~500ms、Bing 2–4s、arXiv 可能 30s，AI 评估再加几秒，摘要还要十几秒。
+ * 等全部到齐再返回，用户会对着空屏幕干等半分钟。
  */
 app.get(
   '/ws',
@@ -72,16 +76,25 @@ app.get(
           const c = conn
 
           try {
-            const partials: Parameters<typeof rank>[0] = []
-
             const outcome = await runSearch({
               q,
               trigger: 'live',
               providerIds: msg.providers ?? null,
               signal: ctrl.signal,
+              onExpanded: (e) => {
+                // 各源实际搜的是扩展词，用户有权看到。中文词搜 HN 零命中这类问题，
+                // 不把派发词露出来根本没法自查。
+                hub.send(c, {
+                  type: 'search:expanded',
+                  requestId,
+                  zh: e.zh,
+                  en: e.en,
+                  intent: e.intent,
+                  origin: e.origin,
+                })
+              },
               onPartial: (sourceId, results, stat) => {
                 // 每源到达即推：先给用户看到东西，排序稍后再来
-                partials.push(...dedupe(results))
                 hub.send(c, {
                   type: 'search:partial',
                   requestId,
@@ -100,12 +113,17 @@ app.get(
               },
             })
 
-            // 全部到齐后推送去重 + 初排的最终列表
+            /**
+             * 抓取阶段到此结束，先把去重 + 初排的完整列表推出去。
+             * 前端在这一刻就可以停掉「抓取中」并开始阅读，AI 的部分随后原地补上。
+             */
             hub.send(c, {
               type: 'search:ranked',
               requestId,
               runId: outcome.runId,
+              stats: outcome.stats,
               results: outcome.results.map((r, i) => ({
+                id: r.rowId ?? null,
                 rank: i + 1,
                 sourceId: r.sourceId,
                 title: r.title,
@@ -117,12 +135,47 @@ app.get(
                 crossRefs: r.crossRefs,
                 alsoFrom: r.alsoFrom,
                 relevance: r.relevance,
+                importance: null,
                 credibility: r.credibility,
                 credibilityReasons: r.credibilityReasons,
+                tags: [],
                 score: r.baseScore,
                 aiStatus: 'pending',
               })),
             })
+
+            // AI 阶段。全程不抛异常（analyzeRun 内部消化），失败只是少了 AI 分量。
+            await analyzeRun({
+              runId: outcome.runId,
+              query: q,
+              keywordNorm: outcome.keywordNorm,
+              intent: outcome.expansion.intent,
+              signal: ctrl.signal,
+              hooks: {
+                onUnavailable: (reason, text) =>
+                  hub.send(c, { type: 'ai:status', requestId, available: false, reason, text }),
+                onScored: (rows) =>
+                  hub.send(c, {
+                    type: 'search:scored',
+                    requestId,
+                    runId: outcome.runId,
+                    results: rows.map(toResultDto),
+                  }),
+                onSummaryDelta: (delta) =>
+                  hub.send(c, { type: 'search:summary', requestId, delta }),
+                onSummary: (summary, reused) =>
+                  hub.send(c, { type: 'search:summary:done', requestId, summary, reused }),
+                onError: (stage, message) =>
+                  hub.send(c, {
+                    type: 'ai:status',
+                    requestId,
+                    available: false,
+                    reason: stage,
+                    text: `AI ${stage === 'evaluate' ? '评估' : '摘要'}失败：${message}`,
+                  }),
+              },
+            })
+
             hub.send(c, {
               type: 'search:done',
               requestId,
@@ -157,6 +210,7 @@ app.get(
 const heartbeat = setInterval(() => hub.heartbeat(), 30_000)
 const stopWorker = startWorker()
 const stopScheduler = startScheduler()
+const stopBatch = startBatchRunner()
 
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`[server] http://localhost:${info.port}  ws://localhost:${info.port}/ws`)
@@ -169,6 +223,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     clearInterval(heartbeat)
     stopWorker()
     stopScheduler()
+    stopBatch()
     server.close(() => process.exit(0))
     setTimeout(() => process.exit(0), 3000).unref()
   })

@@ -212,11 +212,15 @@ keyword_seen: keyword_id, url_hash, first_seen_at
 { type: 'cancel', requestId }
 { type: 'ping' }
 
-// server → client
+// server → client（✅ 已实现，M2 在原协议上补了三条，见第十节的偏离表）
+{ type: 'search:expanded', requestId, zh, en, intent, origin }  // 各源实际搜什么词
 { type: 'search:partial',  requestId, sourceId, results }   // 每源到达即推
-{ type: 'search:ranked',   requestId, results }             // AI 评估后重排
-{ type: 'search:summary',  requestId, delta }               // 摘要流式 token
+{ type: 'search:ranked',   requestId, results, stats }      // 去重 + 初排（规则分）
+{ type: 'search:scored',   requestId, results }             // AI 评估后重排
+{ type: 'search:summary',  requestId, delta }               // 摘要 overview 逐字
+{ type: 'search:summary:done', requestId, summary, reused } // 主题/时间线/相关查询
 { type: 'search:done',     requestId, runId }
+{ type: 'ai:status',       requestId?, available, reason, text }  // AI 降级说明
 { type: 'provider:status', sourceId, status }               // 熔断/超时通知
 { type: 'keyword:update',  keywordId, newCount, topItems }  // 定时抓取有新增
 { type: 'pong' }
@@ -344,12 +348,45 @@ GET  /api/usage                   # LLM 用量与成本
 | 阶段 | 内容 | 产出 |
 |---|---|---|
 | **M1** ✅ 已完成 | Hono+Zod 骨架、SQLite schema、jobs 表 + worker、HttpClient（UA池/限流/熔断）、**HN + 掘金 + Bing + arXiv** 四源、**WS 通道**、**keywords CRUD**、React 搜索页 + 关键词管理页 | 能搜、能管关键词 |
-| **M2**（2.5 天） | AI 分析服务：Query Expansion + 批量评估 + 流式摘要 + 成本护栏 | AI 能力全部上线 |
+| **M2** ✅ 已完成 | AI 分析服务：Query Expansion + 批量评估 + 流式摘要 + 成本护栏 | AI 能力全部上线 |
 | **M3**（2 天） | 展示服务：多维排序筛选、游标分页、FTS5 站内搜索、异步评分 UI | 信息组织完整 |
 | **M4**（2 天） | 定时调度、增量判定、WS 推送、心跳重连断线补偿、关键词管理页 | 定时热点闭环 |
 | **M5**（2 天） | B站（WBI）+ 36氪 + 微博热搜榜、解析器快照测试、源状态页、Docker 部署 | 可长期运行 |
 
 M1 实际交付超出原计划：定时调度、增量判定、WS 推送、游标分页、FTS5 建表、关键词管理页都已一并落地（原属 M3/M4）。**Query Expansion 的价值也被 M1 实测抬高了**——中文关键词在 HN/arXiv 上必然零命中，英文词在掘金上同理，跨语种扩展不是锦上添花而是刚需。
+
+M2 顺手补掉的 M3 内容：`tags` 维度筛选、`/api/usage` 用量接口、`/api/summaries/:runId`、异步评分的 UI 处理（骨架屏 + 原地更新 + 用户触发重排）。M3 剩下的主要是 FTS5 站内搜索的前端接入与无限滚动。
+
+### M2 落地时偏离规划的技术决策
+
+| 决策 | 原计划 | 实际 | 原因 |
+|---|---|---|---|
+| WS 协议 | `search:ranked` 兼表「AI 评估后重排」 | 拆成 `search:ranked`（初排）+ **`search:scored`**（AI 重排） | 合成一条前端就无法区分收到的是规则分还是 AI 分，也就无从决定要不要显示骨架屏。架构图里本来就是两个独立推送点 |
+| 摘要推送 | 只有 `search:summary`（token 流） | 追加 **`search:summary:done`** | themes/timeline/relatedQueries 是结构化字段，没法按 token 流式给 |
+| 摘要流的内容 | 直接把流式 token 推给前端 | **服务端增量解码 overview** 后再推 | structured output 流出来的是 JSON 文本，直接推等于让前端自己面对 `{"overview":"OpenAI 于` 这种半截字符串。schema 里 overview 排第一位就是为了它先生成完 |
+| AI 结果复用 | 「同关键词 TTL 内直接复用」 | 按 **(keyword_norm, url_hash)** 逐条复用 | 相关性是**查询相关**的：同一篇文章在「Sora」下高度相关、在「Rust」下是噪声。只按 url_hash 复用会串味。为此给 `search_runs` 加了 `keyword_norm` 列 |
+| Batches 的 idx 对应 | — | **提交时就把 row_ids 存进 `ai_batch_items`** | 批次最长 24 小时，回填时重查候选集，顺序未必还是提交时那个。idx 错位会让评分**静默地贴到错误的条目上**，无任何报错信号 |
+| Batches 的阶段 | 一次提交 | **评估、摘要分两批** | 摘要要基于重排后的 top 20，而重排依赖评估结果，同一批次内没法串行 |
+| 定时任务的通知时机 | — | **不等 AI 评分**，有新增就推 | 定时抓取的价值是「有什么新的」。为了等一个可能几小时后才回来的批次压着通知不发，等于把这个功能废掉 |
+| 打分实现 | AI 到达后「重算」 | 抽出唯一的 `scoreAll`，实时与批量共用；`rescoreRun` 整 run 重算 | 互动量是**源内 z-score**，依赖同批其它条目的分布。只改被评过的那几条，分数体系会裂成新旧两半 |
+| 前端重排 | 「原地更新，不整页重排」 | 原地更新 + **用户点按钮才套用新顺序** | 只更新字段的话用户永远看不到 AI 排序的价值；自动重排又违背「内容不能在眼皮底下跳走」。把决定权交给用户 |
+| 测试基建 | — | vitest 需要给 `node:sqlite` 加 alias 垫片 | Vite 判断内置模块用 `builtinModules` 清单，而 `node:sqlite` 不在里面（只能带前缀 import），会被当成名为 `sqlite` 的 npm 包去解析并报错 |
+
+### M2 修订：AI 厂商无关化（OpenAI 兼容接口）
+
+M2 完成后按用户要求把 AI 层从 Anthropic 专有接口改成 **OpenAI 兼容接口** —— 用户只提供三件套：`AI_BASE_URL`（请求地址）+ `AI_API_KEY` + `AI_MODEL`（模型 id）。SDK 换成 `openai`，`@anthropic-ai/sdk` 移除。
+
+| 决策 | 原实现（Anthropic） | 实际（OpenAI 兼容） | 原因 |
+|---|---|---|---|
+| 结构化输出 | `output_config: {format: json_schema}` + effort | `response_format`，**json_schema 被拒（400/422）自动降级 `json_object` 并记住**（一个进程内不再白试） | 不少兼容服务商（DeepSeek 等）只支持 json_object；每次先试再退会白白浪费一次请求。`AI_JSON_MODE` 可强制指定 |
+| prompt caching | `cache_control` 断点显式控制 | 删除，system 保持逐字节稳定，交给服务端自动缓存 | 兼容接口没有标准的显式缓存参数；缓存是否生效靠用量页 cache_read 观察 |
+| effort | low/medium/high 调推理强度 | 删除 | OpenAI 兼容无标准对应，schema + 提示词足够 |
+| 模型配置 | 三阶段各自 claude 模型 | **单一 `AI_MODEL` 全链路共用**，`AI_EXPAND_MODEL` 等三个仍可单独覆盖 | 用户只提供一个模型 id |
+| 成本估算 | Claude 官方价格表 | 价格表保留 + 未知模型套默认档；**`AI_PRICE_INPUT_USD_M` / `AI_PRICE_OUTPUT_USD_M` 可覆盖** | 各兼容服务商价差巨大，预算熔断按估算走，不填单价会失真 |
+| Batches | 请求数组直投 `messages.batches` | **文件式**：JSONL 上传 → 建批次 → 轮询 → 下载结果文件；**服务商不支持时（400/401/403/404/405/422/501）自动降级并发 2 逐条实时调用** | 兼容服务普遍不提供 OpenAI 风格批次；降级保证定时任务在任何服务商上都不丢任务。五折记账只在真走批次时生效 |
+| 流式摘要 | `messages.stream()` 的 text 事件（带缓存快照） | `chat.completions` 流式 + 自己累计全文，增量 overview 抽取逻辑不变；`include_usage` 不认的服务商退回估算用量 | 兼容服务字段差异大（DeepSeek 回复里有 reasoning_content），只认 `delta.content` |
+
+凭据判定：三个 `ANTHROPIC_API_KEY` / auth token / ant profile 全删，只认 `AI_BASE_URL` + `AI_API_KEY` + `AI_MODEL` 三件套，任一为空即整条链路降级（聚合列表 + 规则排序）。
 
 ### M1 落地时偏离规划的技术决策
 

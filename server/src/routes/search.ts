@@ -3,73 +3,14 @@ import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { sql } from '../db/index.js'
 import { runSearch } from '../pipeline/search.js'
+import { toResultDto, type ResultRow } from '../pipeline/dto.js'
 import { circuit } from '../http/circuit.js'
 import { rateLimiter } from '../http/rateLimiter.js'
 import { providers } from '../providers/index.js'
 import { queue } from '../jobs/queue.js'
+import { loadSummary } from '../ai/summarize.js'
 
-/** 结果行 → 前端 DTO。JSON 列在这里统一解开，前端不碰字符串。 */
-export interface ResultDto {
-  id: number
-  runId: number
-  sourceId: string
-  title: string
-  url: string
-  snippet: string | null
-  author: string | null
-  publishedAt: number | null
-  metrics: Record<string, number> | null
-  crossRefs: number
-  isNew: boolean
-  aiStatus: string
-  relevance: number | null
-  importance: string | null
-  credibility: string | null
-  credibilityReasons: string[]
-  score: number
-}
-
-interface ResultRow {
-  id: number
-  run_id: number
-  source_id: string
-  title: string
-  url: string
-  snippet: string | null
-  author: string | null
-  published_at: number | null
-  metrics: string | null
-  cross_refs: number
-  is_new: number
-  ai_status: string
-  relevance: number | null
-  importance: string | null
-  credibility: string | null
-  credibility_reasons: string | null
-  score: number
-}
-
-export function toResultDto(r: ResultRow): ResultDto {
-  return {
-    id: r.id,
-    runId: r.run_id,
-    sourceId: r.source_id,
-    title: r.title,
-    url: r.url,
-    snippet: r.snippet,
-    author: r.author,
-    publishedAt: r.published_at,
-    metrics: r.metrics ? (JSON.parse(r.metrics) as Record<string, number>) : null,
-    crossRefs: r.cross_refs,
-    isNew: !!r.is_new,
-    aiStatus: r.ai_status,
-    relevance: r.relevance,
-    importance: r.importance,
-    credibility: r.credibility,
-    credibilityReasons: r.credibility_reasons ? (JSON.parse(r.credibility_reasons) as string[]) : [],
-    score: r.score,
-  }
-}
+export { toResultDto, type ResultDto } from '../pipeline/dto.js'
 
 const SORTS = {
   score: 'r.score DESC, r.id DESC',
@@ -132,6 +73,7 @@ export const searchRoutes = new Hono()
         sources: z.string().optional(),
         importance: z.string().optional(),
         credibility: z.string().optional(),
+        tags: z.string().optional(),
         keywordId: z.coerce.number().int().optional(),
         runId: z.coerce.number().int().optional(),
         from: z.coerce.number().int().optional(),
@@ -160,6 +102,18 @@ export const searchRoutes = new Hono()
       if (v.credibility) {
         const list = v.credibility.split(',')
         where.push(`r.credibility IN (${list.map(() => '?').join(',')})`)
+        params.push(...list)
+      }
+      if (v.tags) {
+        // tags 是 JSON 数组列，用 json_each 展开后判交集。
+        // 命中任意一个即可（OR 语义）—— 标签筛选是「缩小到我关心的几个方向」，
+        // 要求同时命中多个标签几乎永远筛出空列表。
+        const list = v.tags.split(',')
+        where.push(
+          `EXISTS (SELECT 1 FROM json_each(r.tags) WHERE json_each.value IN (${list
+            .map(() => '?')
+            .join(',')}))`,
+        )
         params.push(...list)
       }
       if (v.keywordId) {
@@ -231,6 +185,8 @@ export const searchRoutes = new Hono()
     return c.json({
       run: { ...run, stats: run.stats ? JSON.parse(run.stats) : null },
       items: rows.map(toResultDto),
+      // 摘要随 run 落库，历史回看不重新付一次 LLM 的钱
+      summary: loadSummary(id),
     })
   })
 

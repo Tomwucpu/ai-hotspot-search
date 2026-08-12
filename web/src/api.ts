@@ -1,4 +1,4 @@
-import type { Keyword, ProviderInfo } from './types'
+import type { Keyword, ProviderInfo, Summary, Usage } from './types'
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -43,6 +43,12 @@ export const api = {
     req<{ queued: boolean; jobId: number | null }>(`/api/keywords/${id}/run`, { method: 'POST' }),
 
   providers: () => req<{ items: ProviderInfo[] }>('/api/providers').then((r) => r.items),
+
+  /** LLM 用量与预算余额。成本护栏要能被看见，否则「今天为什么没有 AI 评分」无从解释 */
+  usage: (days = 30) => req<Usage>(`/api/usage?days=${days}`),
+
+  /** 历史 run 的摘要，回看与分享链接用，不重新调用模型 */
+  summary: (runId: number) => req<{ summary: Summary }>(`/api/summaries/${runId}`).then((r) => r.summary),
 
   /** 站内 FTS5 检索：<50ms、零成本，用于回车后先秒出结果 */
   localSearch: (q: string, limit = 20) =>

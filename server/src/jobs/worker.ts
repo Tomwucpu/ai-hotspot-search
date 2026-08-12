@@ -2,6 +2,10 @@ import { config } from '../config.js'
 import { sql, now } from '../db/index.js'
 import { queue, type Job } from './queue.js'
 import { runSearch } from '../pipeline/search.js'
+import { loadRunResults } from '../pipeline/dto.js'
+import { analyzeRun } from '../ai/analyze.js'
+import { enqueueBatchItem } from '../ai/batch.js'
+import { aiAvailable } from '../ai/client.js'
 import { rateLimiter } from '../http/rateLimiter.js'
 import { hub } from '../ws/hub.js'
 
@@ -30,21 +34,49 @@ const handlers: Record<string, Handler> = {
       keywordId: p.keywordId,
     })
 
+    /**
+     * 定时与手动走两条不同的 AI 通道，因为它们等得起的时长不一样：
+     *
+     * - 定时：没人在屏幕前等，排进 Batches 省一半的钱，最长 24 小时回填。
+     * - 手动：用户刚点了「立即执行」，几分钟后才有评分是不能接受的，走实时接口。
+     *
+     * 推送时机也随之不同 —— 定时的通知**不等**评分完成。定时抓取的价值是
+     * 「有什么新的」，为了等一个可能几小时后才回来的批次而压着通知不发，
+     * 等于把这个功能本身废掉了。
+     */
+    const useBatch = p.trigger === 'scheduled' && config.ai.batchEnabled && aiAvailable()
+    if (useBatch) {
+      enqueueBatchItem('evaluate', outcome.runId)
+    } else {
+      await analyzeRun({
+        runId: outcome.runId,
+        query: p.text,
+        keywordNorm: outcome.keywordNorm,
+        intent: outcome.expansion.intent,
+      })
+    }
+
     // 无新增就不推送 —— 每 30 分钟重推全量会直接把用户逼到关掉这个功能
     if (outcome.newCount > 0 && kw.notify) {
+      const top = loadRunResults(outcome.runId)
+        .filter((r) => r.is_new)
+        .slice(0, 3)
       hub.broadcast({
         type: 'keyword:update',
         keywordId: p.keywordId,
         keywordText: kw.text,
         newCount: outcome.newCount,
-        topItems: outcome.results
-          .filter((r) => (r as { isNew?: boolean }).isNew)
-          .slice(0, 3)
-          .map((r) => ({ title: r.title, url: r.url, sourceId: r.sourceId })),
+        topItems: top.map((r) => ({
+          title: r.title,
+          url: r.url,
+          sourceId: r.source_id,
+          importance: r.importance,
+        })),
       })
     }
     console.log(
-      `[worker] 关键词「${p.text}」抓取完成：${outcome.results.length} 条，新增 ${outcome.newCount}`,
+      `[worker] 关键词「${p.text}」抓取完成：${outcome.results.length} 条，新增 ${outcome.newCount}` +
+        (useBatch ? '，AI 评估已排入批次' : ''),
     )
   },
 }

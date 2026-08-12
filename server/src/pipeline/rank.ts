@@ -3,6 +3,19 @@ import { providerMap } from '../providers/index.js'
 import type { RawResult } from '../providers/types.js'
 import { hashUrl, jaccard, normalizeUrl, titleFingerprint, trigrams, toHalfWidth } from '../lib/text.js'
 
+export type Importance = 'critical' | 'high' | 'medium' | 'low'
+export type CredLevel = 'high' | 'medium' | 'low'
+
+/** 重要性等级 → 数值。critical 与 low 拉到 5 倍差，否则分级在综合分里体现不出来。 */
+export const IMPORTANCE_WEIGHT: Record<Importance, number> = {
+  critical: 1.0,
+  high: 0.75,
+  medium: 0.45,
+  low: 0.2,
+}
+
+export const CREDIBILITY_WEIGHT: Record<CredLevel, number> = { high: 0.9, medium: 0.55, low: 0.2 }
+
 export interface RankedResult extends RawResult {
   urlHash: string
   dedupGroup: string
@@ -10,10 +23,35 @@ export interface RankedResult extends RawResult {
   /** 同组内被合并掉的其它来源 */
   alsoFrom: string[]
   relevance: number // 0-100，M1 为规则分；M2 由 AI 覆写
-  credibility: 'high' | 'medium' | 'low'
+  credibility: CredLevel
   credibilityReasons: string[]
   baseScore: number
+  /** results 表的行 id，落库后回填 —— AI 评估要靠它把评分写回对应行 */
+  rowId?: number
+  /** 增量判定的结果，仅定时/手动触发有意义 */
+  isNew?: boolean
 }
+
+/**
+ * 打分所需的最小输入。
+ *
+ * 实时路径的数据在内存里（RankedResult），Batches 回填时数据只在 results 表里，
+ * 两条路径必须算出**同一个分数**，否则同一条内容会因为走了哪条路而排名不同。
+ * 抽出这个结构就是为了让两边共用一份打分实现。
+ */
+export interface ScoreInput {
+  sourceId: string
+  title: string
+  url: string
+  publishedAt?: number
+  metrics?: RawResult['metrics']
+  crossRefs: number
+  relevance: number
+  /** AI 给的等级。未评估时留空，由规则代理兜底 */
+  importance?: Importance | null
+  credibility?: CredLevel | null
+}
+
 
 /** 标题相似度达到此值即判为同一件事。0.65 是折中：更低会误合并，更高会漏合并。 */
 const TITLE_SIM_THRESHOLD = 0.65
@@ -82,7 +120,7 @@ export function dedupe(results: RawResult[]): RankedResult[] {
   return out
 }
 
-function engagementRaw(r: RawResult): number {
+function engagementRaw(r: { metrics?: RawResult['metrics'] }): number {
   const m = r.metrics
   if (!m) return 0
   // 各指标量级差异极大，先做对数压缩再加权，避免播放量单项吃掉全部权重
@@ -99,15 +137,17 @@ function engagementRaw(r: RawResult): number {
  * HN 的 points（几十~几百）和 B站播放量（几万~几百万）直接相加是没有意义的，
  * 必须先在各自源内部标准化，才能跨源比较「在自己圈子里有多热」。
  */
-function normalizedEngagement(items: RankedResult[]): Map<RankedResult, number> {
-  const bySource = new Map<string, RankedResult[]>()
+function normalizedEngagement<T extends { sourceId: string; metrics?: RawResult['metrics'] }>(
+  items: T[],
+): Map<T, number> {
+  const bySource = new Map<string, T[]>()
   for (const it of items) {
     const arr = bySource.get(it.sourceId) ?? []
     arr.push(it)
     bySource.set(it.sourceId, arr)
   }
 
-  const out = new Map<RankedResult, number>()
+  const out = new Map<T, number>()
   for (const [, group] of bySource) {
     const raw = group.map(engagementRaw)
     const mean = raw.reduce((a, b) => a + b, 0) / raw.length
@@ -155,8 +195,13 @@ export function ruleRelevance(r: RawResult, query: string): number {
  * 可信度启发式（非事实核查）。四个信号里交叉印证数是最客观的，权重最高。
  * 必须同时产出 reasons —— 只给结论不给依据的可信度标记会误导用户。
  */
-export function assessCredibility(r: RankedResult): {
-  level: 'high' | 'medium' | 'low'
+export function assessCredibility(r: {
+  sourceId: string
+  title: string
+  url: string
+  crossRefs: number
+}): {
+  level: CredLevel
   reasons: string[]
   numeric: number
 } {
@@ -194,7 +239,7 @@ export function assessCredibility(r: RankedResult): {
 }
 
 /** 无 AI 时的重要性代理：交叉印证 + 权威度 + 互动热度 */
-function ruleImportance(r: RankedResult, engagement: number): number {
+function ruleImportance(r: { sourceId: string; crossRefs: number }, engagement: number): number {
   const authority = providerMap.get(r.sourceId)?.authority ?? 0.5
   return clamp01(0.4 * Math.min(1, (r.crossRefs - 1) / 2) + 0.3 * authority + 0.3 * engagement)
 }
@@ -202,27 +247,56 @@ function ruleImportance(r: RankedResult, engagement: number): number {
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n))
 
 /**
- * 初排：纯计算，不调 LLM。AI 评分到达后由 M2 覆写 relevance/importance/credibility 并重算。
- * 权重与 PLAN 一致，系数放在 config 里便于调参。
+ * 综合分。**唯一**的打分实现，实时路径与 Batches 回填路径都走这里。
+ *
+ * AI 只替换 relevance / importance / credibility 三个分量，
+ * freshness 与 engagement 与有没有 AI 无关，两种情况下算法完全一致 ——
+ * 这样「AI 评分到达」引起的排序变化就只来自 AI 真正改变的那部分。
  */
-export function rank(items: RankedResult[], query: string, nowMs = Date.now()): RankedResult[] {
+export function scoreAll(items: ScoreInput[], nowMs = Date.now()): number[] {
   const eng = normalizedEngagement(items)
   const w = config.scoreWeights
 
-  for (const it of items) {
+  return items.map((it) => {
     const e = eng.get(it) ?? 0.5
+    return (
+      w.relevance * clamp01(it.relevance / 100) +
+      w.importance * (it.importance ? IMPORTANCE_WEIGHT[it.importance] : ruleImportance(it, e)) +
+      w.freshness * freshness(it.publishedAt, nowMs) +
+      w.engagement * e +
+      w.credibility *
+        (it.credibility ? CREDIBILITY_WEIGHT[it.credibility] : assessCredibility(it).numeric)
+    )
+  })
+}
+
+/**
+ * 初排：纯计算，不调 LLM。AI 评分到达后由 rescoreRun 用同一套权重重算。
+ * 系数放在 config 里便于调参。
+ */
+export function rank(items: RankedResult[], query: string, nowMs = Date.now()): RankedResult[] {
+  for (const it of items) {
     const cred = assessCredibility(it)
     it.relevance = ruleRelevance(it, query)
     it.credibility = cred.level
     it.credibilityReasons = cred.reasons
-
-    it.baseScore =
-      w.relevance * (it.relevance / 100) +
-      w.importance * ruleImportance(it, e) +
-      w.freshness * freshness(it.publishedAt, nowMs) +
-      w.engagement * e +
-      w.credibility * cred.numeric
   }
+
+  // 初排时三个 AI 分量都还没有，一律走规则兜底：这里不传 importance/credibility，
+  // scoreAll 内部会用 ruleImportance 与 assessCredibility 的细粒度数值。
+  const scores = scoreAll(
+    items.map((it) => ({
+      sourceId: it.sourceId,
+      title: it.title,
+      url: it.url,
+      publishedAt: it.publishedAt,
+      metrics: it.metrics,
+      crossRefs: it.crossRefs,
+      relevance: it.relevance,
+    })),
+    nowMs,
+  )
+  items.forEach((it, i) => (it.baseScore = scores[i]!))
 
   return items.sort((a, b) => b.baseScore - a.baseScore)
 }

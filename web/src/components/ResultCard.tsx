@@ -1,4 +1,10 @@
-import { SOURCE_COLOR, SOURCE_LABEL, type SearchResultItem } from '../types'
+import {
+  IMPORTANCE_LABEL,
+  IMPORTANCE_STYLE,
+  SOURCE_COLOR,
+  SOURCE_LABEL,
+  type SearchResultItem,
+} from '../types'
 
 const CRED_STYLE: Record<string, string> = {
   high: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
@@ -45,6 +51,15 @@ export function ResultCard({ item, index }: { item: SearchResultItem; index: num
               {SOURCE_LABEL[item.sourceId] ?? item.sourceId}
             </span>
 
+            {/* AI 重要性分级。critical 才用实心色块，否则一屏彩色标签等于没分级 */}
+            {item.importance && (
+              <span
+                className={`rounded px-1.5 py-0.5 text-xs font-medium ${IMPORTANCE_STYLE[item.importance]}`}
+              >
+                {IMPORTANCE_LABEL[item.importance]}
+              </span>
+            )}
+
             {/* 交叉印证是可信度里最客观的信号，值得单独强调 */}
             {item.crossRefs > 1 && (
               <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
@@ -59,10 +74,16 @@ export function ResultCard({ item, index }: { item: SearchResultItem; index: num
               <span className="text-xs text-slate-500">{metricsText(item.metrics)}</span>
             )}
 
-            {/* AI 评分未到达时展示骨架，而不是让位置空着或稍后整页重排 */}
+            {/* AI 评分未到达时展示骨架，而不是让位置空着或稍后整页重排。
+                skipped 不显示 —— 那是「本来就没打算评」，不是「还在评」 */}
             {item.aiStatus === 'pending' && (
-              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-400 dark:bg-slate-800">
+              <span className="animate-pulse rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-400 dark:bg-slate-800">
                 AI 评分中…
+              </span>
+            )}
+            {item.aiStatus === 'done' && (
+              <span className="text-xs tabular-nums text-slate-400" title="AI 判定的相关性 0-100">
+                相关性 {item.relevance}
               </span>
             )}
           </div>
@@ -96,6 +117,19 @@ export function ResultCard({ item, index }: { item: SearchResultItem; index: num
               </span>
             )}
           </div>
+
+          {item.tags.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {item.tags.map((t) => (
+                <span
+                  key={t}
+                  className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                >
+                  {t}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </article>

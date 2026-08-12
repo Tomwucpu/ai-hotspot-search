@@ -1,7 +1,8 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { SearchPage } from './pages/SearchPage'
 import { KeywordsPage } from './pages/KeywordsPage'
-import type { ServerMessage } from './types'
+import { api } from './api'
+import type { ServerMessage, Usage } from './types'
 
 type Tab = 'search' | 'keywords'
 
@@ -14,9 +15,12 @@ interface Toast {
 export function App() {
   const [tab, setTab] = useState<Tab>('search')
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [usage, setUsage] = useState<Usage | null>(null)
 
   /** 定时抓取有新增时的推送。无新增时服务端根本不发，避免打扰。 */
   const onMessage = useCallback((m: ServerMessage) => {
+    // 每次查询结束刷一次预算 —— 花掉的钱要当场看得见，不是等到月底账单
+    if (m.type === 'search:done') void api.usage().then(setUsage).catch(() => {})
     if (m.type !== 'keyword:update') return
     const toast: Toast = {
       id: Date.now(),
@@ -25,6 +29,10 @@ export function App() {
     }
     setToasts((t) => [...t, toast])
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== toast.id)), 12_000)
+  }, [])
+
+  useEffect(() => {
+    void api.usage().then(setUsage).catch(() => {})
   }, [])
 
   return (
@@ -52,6 +60,8 @@ export function App() {
           >
             关键词
           </button>
+
+          {usage && <BudgetBadge usage={usage} />}
         </div>
       </header>
 
@@ -83,5 +93,28 @@ export function App() {
         ))}
       </div>
     </div>
+  )
+}
+
+/** 今日花销 / 每日上限。降级时直接说明原因，而不是让用户猜 AI 去哪了。 */
+function BudgetBadge({ usage }: { usage: Usage }) {
+  const { budget, available, reasonText } = usage
+  const ratio = budget.dailyUsd > 0 ? budget.spentTodayUsd / budget.dailyUsd : 0
+  return (
+    <span
+      title={
+        reasonText ??
+        `今日 $${budget.spentTodayUsd.toFixed(4)} / 上限 $${budget.dailyUsd}｜近 30 天 $${usage.total.costUsd.toFixed(3)}、${usage.total.calls} 次调用`
+      }
+      className={`ml-auto rounded px-2 py-1 text-xs tabular-nums ${
+        !available
+          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+          : ratio > 0.8
+            ? 'bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300'
+            : 'text-slate-500 dark:text-slate-400'
+      }`}
+    >
+      {available ? `AI $${budget.spentTodayUsd.toFixed(3)} / ${budget.dailyUsd}` : 'AI 降级中'}
+    </span>
   )
 }

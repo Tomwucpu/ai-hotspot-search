@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS search_runs (
   query_id     INTEGER REFERENCES queries(id) ON DELETE SET NULL,
   keyword_id   INTEGER REFERENCES keywords(id) ON DELETE SET NULL,
   keyword_text TEXT    NOT NULL,   -- 决策3：快照。关键词改名后历史仍显示当时的文本
+  keyword_norm TEXT,               -- M2：AI 结果复用的匹配键（相关性是**查询相关**的，
+                                   --     必须限定同一关键词才能复用，keyword_text 会被改名污染）
   trigger      TEXT    NOT NULL,   -- live | scheduled | manual | trending
   started_at   INTEGER NOT NULL,
   finished_at  INTEGER,
@@ -72,6 +74,7 @@ CREATE TABLE IF NOT EXISTS search_runs (
   stats        TEXT                                -- json：每源耗时/条数/错误
 );
 CREATE INDEX IF NOT EXISTS ix_runs_keyword ON search_runs(keyword_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS ix_runs_norm    ON search_runs(keyword_norm, started_at DESC);
 
 -- ── 结果 ────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS results (
@@ -110,6 +113,7 @@ CREATE TABLE IF NOT EXISTS summaries (
   overview TEXT,
   themes   TEXT,
   timeline TEXT,
+  related_queries TEXT,
   model    TEXT,
   tokens   INTEGER,
   created_at INTEGER NOT NULL
@@ -186,12 +190,44 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_jobs_dedup
   ON jobs(dedup_key) WHERE dedup_key IS NOT NULL AND status IN ('pending','running');
 
 -- ── LLM 用量（M2）───────────────────────────────────────────────────
+-- 缓存写入与缓存命中分列存：不区分这两档，「加了 prompt caching 反而更贵」看不出来。
 CREATE TABLE IF NOT EXISTS llm_usage (
-  date          TEXT NOT NULL,
-  model         TEXT NOT NULL,
-  calls         INTEGER NOT NULL DEFAULT 0,
-  input_tokens  INTEGER NOT NULL DEFAULT 0,
-  output_tokens INTEGER NOT NULL DEFAULT 0,
-  cost_estimate REAL    NOT NULL DEFAULT 0,
+  date               TEXT NOT NULL,
+  model              TEXT NOT NULL,
+  calls              INTEGER NOT NULL DEFAULT 0,
+  input_tokens       INTEGER NOT NULL DEFAULT 0,
+  output_tokens      INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+  cost_estimate      REAL    NOT NULL DEFAULT 0,
   PRIMARY KEY (date, model)
 ) WITHOUT ROWID;
+
+-- ── Message Batches（M2）────────────────────────────────────────────
+-- 定时任务不需要实时性，攒一批走 Batches API 成本减半。
+-- 批次要跨进程重启存活：提交后进程挂掉，重启时靠这两张表把结果捞回来。
+CREATE TABLE IF NOT EXISTS ai_batches (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id     TEXT    NOT NULL UNIQUE,   -- Anthropic 侧的 msgbatch_xxx
+  status       TEXT    NOT NULL DEFAULT 'in_progress', -- in_progress | ended | failed
+  item_count   INTEGER NOT NULL DEFAULT 0,
+  submitted_at INTEGER NOT NULL,
+  ended_at     INTEGER,
+  error        TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_ai_batches_status ON ai_batches(status, submitted_at);
+
+CREATE TABLE IF NOT EXISTS ai_batch_items (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  custom_id  TEXT    NOT NULL UNIQUE,     -- evaluate-run12 / summarize-run12，用于回填时定位
+  kind       TEXT    NOT NULL,            -- evaluate | summarize
+  run_id     INTEGER NOT NULL REFERENCES search_runs(id) ON DELETE CASCADE,
+  batch_id   TEXT,                        -- 提交后回填
+  row_ids    TEXT,                        -- 提交那一刻的 results 行 id 数组，模型返回的 idx 按位置对回来
+  status     TEXT    NOT NULL DEFAULT 'pending', -- pending | submitted | done | failed | skipped
+  error      TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_ai_items_pending ON ai_batch_items(status, created_at);
+CREATE INDEX IF NOT EXISTS ix_ai_items_batch   ON ai_batch_items(batch_id);

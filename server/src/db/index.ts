@@ -90,7 +90,33 @@ export function tx<T>(fn: () => T): T {
   }
 }
 
+/**
+ * 幂等加列。
+ *
+ * 这个项目没有版本化 migration，靠每次启动跑一遍 schema.sql（全部 IF NOT EXISTS）。
+ * 但 `CREATE TABLE IF NOT EXISTS` 对**已存在**的表是彻底的空操作 —— 表里少的列不会补上。
+ * 所以给老库加列必须单独走这里：先查 PRAGMA table_info，缺了才 ALTER。
+ * 表本身还不存在（全新库）时直接跳过，随后的 CREATE TABLE 会带上这些列。
+ */
+function ensureColumn(table: string, column: string, ddl: string): void {
+  const cols = rawDb.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
+  if (cols.length === 0 || cols.some((c) => c.name === column)) return
+  rawDb.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`)
+  console.log(`[db] 补列 ${table}.${column}`)
+}
+
 export function ensureSchema(): void {
+  /**
+   * 加列必须跑在 schema.sql **之前**：schema.sql 里的索引会引用新列
+   * （如 ix_runs_norm 用到 search_runs.keyword_norm），在老库上先建索引会
+   * 直接报 "no such column"。M1 → M2 的加列，各自幂等，顺序无关。
+   */
+  ensureColumn('search_runs', 'keyword_norm', 'TEXT')
+  ensureColumn('summaries', 'related_queries', 'TEXT')
+  ensureColumn('llm_usage', 'cache_write_tokens', 'INTEGER NOT NULL DEFAULT 0')
+  ensureColumn('llm_usage', 'cache_read_tokens', 'INTEGER NOT NULL DEFAULT 0')
+  ensureColumn('ai_batch_items', 'row_ids', 'TEXT')
+
   // schema.sql 全部 DDL 都是 IF NOT EXISTS，每次启动执行即可
   rawDb.exec(readFileSync(resolve(here, 'schema.sql'), 'utf8'))
 }
