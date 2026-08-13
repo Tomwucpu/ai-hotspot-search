@@ -119,11 +119,24 @@ export function ensureSchema(): void {
   ensureColumn('llm_usage', 'cache_read_tokens', 'INTEGER NOT NULL DEFAULT 0')
   ensureColumn('ai_batch_items', 'row_ids', 'TEXT')
   const addedLanguage = ensureColumn('results', 'language', 'TEXT')
+  ensureColumn('results', 'discovered_at', 'INTEGER')
   // 先允许 NULL，才能辨认哪些旧行需要按原始 metrics 回填；新库由 schema 默认 0.5。
   ensureColumn('results', 'heat_score', 'REAL')
 
   // schema.sql 全部 DDL 都是 IF NOT EXISTS，每次启动执行即可
   rawDb.exec(readFileSync(resolve(here, 'schema.sql'), 'utf8'))
+
+  // 修复历史 Bing 数据：RSS pubDate 是索引时间，旧版本误存为了内容发布时间。
+  const fixedBingTimes = rawDb
+    .prepare(
+      `UPDATE results
+          SET discovered_at = published_at, published_at = NULL
+        WHERE source_id = 'bing' AND published_at IS NOT NULL AND discovered_at IS NULL`,
+    )
+    .run()
+  if (fixedBingTimes.changes) {
+    console.log(`[db] 修正 Bing 时间语义 ${fixedBingTimes.changes} 行`)
+  }
 
   // M3 老库回填：只处理新加列后仍为 NULL 的行，后续启动是零开销。
   const missingLanguages = rawDb

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { detectLanguage, normalizeKeyword, normalizeUrl, hashUrl, titleFingerprint, jaccard, trigrams } from '../src/lib/text.js'
-import { dedupe, rank, ruleRelevance, assessCredibility } from '../src/pipeline/rank.js'
+import { dedupe, rank, ruleRelevance, isRelevantResult, assessCredibility } from '../src/pipeline/rank.js'
 import type { RawResult } from '../src/providers/types.js'
 
 const r = (p: Partial<RawResult> & { title: string; url: string }): RawResult => ({
@@ -88,6 +88,61 @@ describe('规则相关性（M1 无 AI 时的兜底）', () => {
   })
   it('完全不命中给 0', () => {
     expect(ruleRelevance(r({ title: 'Rust 教程', url: 'https://a.com' }), 'Sora')).toBe(0)
+  })
+
+  it('中文长查询按词计算，不再因无空格而把相关结果判成 0', () => {
+    const item = r({
+      title: '胖东来许昌老店关闭，周边商户回应',
+      url: 'https://a.com/event',
+    })
+    expect(ruleRelevance(item, '胖东来许昌老店关闭周边商户发声')).toBeGreaterThan(0)
+  })
+})
+
+describe('上游低相关召回过滤', () => {
+  const query = '胖东来许昌老店关闭周边商户发声'
+
+  it('保留至少命中两个有效词的结果', () => {
+    expect(
+      isRelevantResult(
+        r({ title: '胖东来许昌老店关闭，周边商户发声', url: 'https://a.com/hit' }),
+        query,
+      ),
+    ).toBe(true)
+  })
+
+  it('过滤 Bing 单字歧义与掘金仅命中“关闭”的旧技术文', () => {
+    expect(
+      isRelevantResult(
+        r({ title: '胖的意思、拼音和笔顺', url: 'https://a.com/dictionary' }),
+        query,
+      ),
+    ).toBe(false)
+    expect(
+      isRelevantResult(
+        r({ title: '如何在 Web 关闭页面时发送 Ajax 请求', url: 'https://a.com/close' }),
+        query,
+      ),
+    ).toBe(false)
+  })
+
+  it('英文所有格查询与单词查询正常工作', () => {
+    expect(
+      isRelevantResult(
+        r({ title: 'Former Chinese premier Zhu Rongji dies', url: 'https://a.com/zhu' }),
+        "Zhu Rongji's death",
+      ),
+    ).toBe(true)
+    expect(isRelevantResult(r({ title: 'DeepSeek releases a new model', url: 'https://a.com/ds' }), 'DeepSeek')).toBe(true)
+  })
+
+  it('两词查询必须同时命中，不能把“QQ 更新”退化成任意更新文章', () => {
+    expect(
+      isRelevantResult(r({ title: 'QQ Windows 版发布更新', url: 'https://a.com/qq-update' }), 'qq更新'),
+    ).toBe(true)
+    expect(
+      isRelevantResult(r({ title: '前端检测新版本，通知用户更新', url: 'https://a.com/update' }), 'qq更新'),
+    ).toBe(false)
   })
 })
 

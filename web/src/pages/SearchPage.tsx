@@ -21,7 +21,7 @@ import {
 
 const SORT_LABEL: Record<ResultSort, string> = {
   score: '综合分',
-  time: '时间',
+  time: '发布时间',
   heat: '交叉印证',
   relevance: '相关性',
   importance: '重要性',
@@ -358,7 +358,7 @@ export function SearchPage({
               }`}
             >
               {SOURCE_LABEL[s.sourceId] ?? s.sourceId} {STATUS_TEXT[s.status] ?? s.status} · {s.count}{' '}
-              条 · {s.ms}ms
+              条{s.filteredCount ? `（过滤 ${s.filteredCount} 条噪声）` : ''} · {s.ms}ms
             </span>
           ))}
         </div>
@@ -555,7 +555,7 @@ function FilterPanel({
         ))}
       </FilterGroup>
 
-      <FilterGroup title="时间">
+      <FilterGroup title="发布时间">
         <select
           value={filters.timeRange}
           onChange={(e) => onChange({ ...filters, timeRange: e.target.value as FiltersState['timeRange'] })}
@@ -677,9 +677,9 @@ function matchesFilters(item: SearchResultItem, f: ResultFilters): boolean {
   }
   if (f.tags?.length && !item.tags.some((tag) => f.tags!.includes(tag))) return false
   if (f.isNew && !item.isNew) return false
-  const timestamp = item.publishedAt ?? item.createdAt
-  if (f.from != null && timestamp < f.from) return false
-  if (f.to != null && timestamp > f.to) return false
+  // 时间筛选只认真实发布时间。收录时间不能把旧内容伪装成“最近发布”。
+  if (f.from != null && (item.publishedAt == null || item.publishedAt < f.from)) return false
+  if (f.to != null && (item.publishedAt == null || item.publishedAt > f.to)) return false
   return true
 }
 
@@ -688,7 +688,7 @@ function sortItems(items: SearchResultItem[], sort: ResultSort): SearchResultIte
   const sorted = [...items]
   switch (sort) {
     case 'time':
-      sorted.sort((a, b) => (b.publishedAt ?? b.createdAt) - (a.publishedAt ?? a.createdAt))
+      sorted.sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
       break
     case 'heat':
       sorted.sort((a, b) => b.heatScore - a.heatScore || (b.id ?? 0) - (a.id ?? 0))
@@ -739,6 +739,7 @@ function mergePartialResults(
       snippet: item.snippet ?? null,
       author: item.author ?? null,
       publishedAt: item.publishedAt ?? null,
+      discoveredAt: item.discoveredAt ?? null,
       metrics: item.metrics ?? null,
       crossRefs: 1,
       alsoFrom: [],

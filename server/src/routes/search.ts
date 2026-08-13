@@ -16,7 +16,7 @@ export { toResultDto, type ResultDto } from '../pipeline/dto.js'
 
 const SORTS = {
   score: 'r.score DESC, r.id DESC',
-  time: 'COALESCE(r.published_at, r.created_at) DESC, r.id DESC',
+  time: 'COALESCE(r.published_at, 0) DESC, r.id DESC',
   relevance: 'COALESCE(r.relevance, 0) DESC, r.id DESC',
   credibility: `CASE r.credibility WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END DESC, r.id DESC`,
   importance: `CASE r.importance WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END DESC, r.id DESC`,
@@ -212,7 +212,7 @@ function writeTrendingCache(sourceId: string, items: RawResult[]): void {
 function sortValue(r: ResultRow, sort: keyof typeof SORTS): number {
   switch (sort) {
     case 'time':
-      return r.published_at ?? r.created_at
+      return r.published_at ?? 0
     case 'relevance':
       return r.relevance ?? 0
     case 'heat':
@@ -249,7 +249,7 @@ function cursorPredicate(sort: keyof typeof SORTS): {
 } {
   const expr: Record<keyof typeof SORTS, string> = {
     score: 'r.score',
-    time: 'COALESCE(r.published_at, r.created_at)',
+    time: 'COALESCE(r.published_at, 0)',
     relevance: 'COALESCE(r.relevance, 0)',
     heat: 'r.heat_score',
     credibility: `CASE r.credibility WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END`,
@@ -303,11 +303,11 @@ function queryResults(v: ResultQuery): ResultPage {
     params.push(v.runId)
   }
   if (v.from !== undefined) {
-    where.push(`COALESCE(r.published_at, r.created_at) >= ?`)
+    where.push(`r.published_at >= ?`)
     params.push(v.from)
   }
   if (v.to !== undefined) {
-    where.push(`COALESCE(r.published_at, r.created_at) <= ?`)
+    where.push(`r.published_at <= ?`)
     params.push(v.to)
   }
   if (v.isNew !== undefined) {

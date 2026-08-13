@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { Hono } from 'hono'
 
-import { ensureSchema } from '../src/db/index.js'
+import { ensureSchema, now, sql } from '../src/db/index.js'
+import { runSearch } from '../src/pipeline/search.js'
 import { resolveProviders, trendingProviders } from '../src/providers/index.js'
 import { searchRoutes } from '../src/routes/search.js'
 import { keywords } from '../src/services/keywords.js'
@@ -69,5 +70,52 @@ describe('M5 /api/trending', () => {
     expect(res.status).toBe(200)
     const body = await res.json() as { items: Array<{ title: string; sourceId: string }> }
     expect(body.items).toContainEqual(expect.objectContaining({ title: item.title, sourceId: 'weibo' }))
+  })
+})
+
+describe('搜索结果质量闸门', () => {
+  it('缓存中的 Bing 索引时间不冒充发布时间，并过滤只命中单字的噪声', async () => {
+    const query = `胖东来许昌老店关闭周边商户发声-${process.pid}`
+    const indexedAt = now() - 3 * 60 * 60_000
+    const payload = [
+      {
+        title: '胖东来许昌老店关闭，周边商户发声',
+        url: 'https://example.com/relevant',
+        publishedAt: indexedAt,
+        sourceId: 'bing',
+      },
+      {
+        title: '胖的意思、拼音和笔顺',
+        url: 'https://example.com/noise',
+        publishedAt: indexedAt,
+        sourceId: 'bing',
+      },
+    ]
+    const cacheKey = `search:v2:${JSON.stringify([query, query])}`
+    sql(
+      `INSERT INTO cache (keyword_norm, source_id, payload, created_at, expires_at) VALUES (?,?,?,?,?)
+       ON CONFLICT(keyword_norm, source_id) DO UPDATE SET payload=excluded.payload,
+         created_at=excluded.created_at, expires_at=excluded.expires_at`,
+    ).run(cacheKey, 'bing', JSON.stringify(payload), now(), now() + 60_000)
+
+    const outcome = await runSearch({
+      q: query,
+      trigger: 'live',
+      providerIds: ['bing'],
+      expand: false,
+    })
+
+    expect(outcome.stats[0]).toMatchObject({ count: 1, filteredCount: 1 })
+    expect(outcome.results).toHaveLength(1)
+    expect(outcome.results[0]).toMatchObject({
+      title: expect.stringContaining('胖东来'),
+      discoveredAt: indexedAt,
+    })
+    expect(outcome.results[0]).not.toHaveProperty('publishedAt')
+
+    const row = sql<{ published_at: number | null; discovered_at: number | null }>(
+      `SELECT published_at, discovered_at FROM results WHERE run_id = ?`,
+    ).get(outcome.runId)
+    expect(row).toEqual({ published_at: null, discovered_at: indexedAt })
   })
 })

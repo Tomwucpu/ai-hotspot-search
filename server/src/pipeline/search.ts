@@ -6,7 +6,7 @@ import { resolveProviders } from '../providers/index.js'
 import type { RawResult, SearchProvider } from '../providers/types.js'
 import { normalizeKeyword, hashUrl, detectLanguage } from '../lib/text.js'
 import { expandQuery, queryFor, type Expansion } from '../ai/expand.js'
-import { dedupe, rank, type RankedResult } from './rank.js'
+import { dedupe, isRelevantResult, rank, type RankedResult } from './rank.js'
 
 export type Trigger = 'live' | 'scheduled' | 'manual' | 'trending'
 
@@ -18,6 +18,8 @@ export interface SourceStat {
   error?: string
   /** 实际发给这个源的检索词 —— 扩展后各源可能各不相同，排查「为什么这源没结果」全靠它 */
   query?: string
+  /** 上游返回后被最低相关性闸门剔除的噪声条数。 */
+  filteredCount?: number
 }
 
 export interface SearchOutcome {
@@ -47,24 +49,42 @@ function cacheTtl(p: SearchProvider): number {
   return p.kind === 'api' ? config.cacheTtlApiMs : config.cacheTtlScrapeMs
 }
 
-function readCache(keywordNorm: string, sourceId: string): { fresh: boolean; data: RawResult[] } | null {
+/**
+ * 缓存身份必须包含实际派发词。旧实现只用用户原词，AI 扩展或分派策略变化后，
+ * 同一个键可能装着另一个宽泛短词的结果。v2 前缀同时让本次修复立即避开旧缓存。
+ */
+function sourceCacheKey(keywordNorm: string, dispatchedQuery: string): string {
+  return `search:v2:${JSON.stringify([keywordNorm, normalizeKeyword(dispatchedQuery)])}`
+}
+
+function readCache(cacheKey: string, sourceId: string): { fresh: boolean; data: RawResult[] } | null {
   const row = sql<{ payload: string; expires_at: number }>(
     `SELECT payload, expires_at FROM cache WHERE keyword_norm = ? AND source_id = ?`,
-  ).get(keywordNorm, sourceId)
+  ).get(cacheKey, sourceId)
   if (!row) return null
   try {
-    return { fresh: row.expires_at > now(), data: JSON.parse(row.payload) as RawResult[] }
+    const data = JSON.parse(row.payload) as RawResult[]
+    // 兼容修复前的 Bing 缓存：当时把 RSS 索引时间误存在 publishedAt。
+    const normalized =
+      sourceId === 'bing'
+        ? data.map((item) => {
+            if (!item.publishedAt || item.discoveredAt) return item
+            const { publishedAt, ...rest } = item
+            return { ...rest, discoveredAt: publishedAt }
+          })
+        : data
+    return { fresh: row.expires_at > now(), data: normalized }
   } catch {
     return null
   }
 }
 
-function writeCache(keywordNorm: string, sourceId: string, data: RawResult[], ttl: number): void {
+function writeCache(cacheKey: string, sourceId: string, data: RawResult[], ttl: number): void {
   sql(
     `INSERT INTO cache (keyword_norm, source_id, payload, created_at, expires_at) VALUES (?,?,?,?,?)
      ON CONFLICT(keyword_norm, source_id) DO UPDATE SET payload=excluded.payload,
        created_at=excluded.created_at, expires_at=excluded.expires_at`,
-  ).run(keywordNorm, sourceId, JSON.stringify(data), now(), now() + ttl)
+  ).run(cacheKey, sourceId, JSON.stringify(data), now(), now() + ttl)
 }
 
 /**
@@ -78,6 +98,7 @@ async function fetchOne(
   signal?: AbortSignal,
 ): Promise<{ results: RawResult[]; stat: SourceStat }> {
   const t0 = Date.now()
+  const cacheKey = sourceCacheKey(keywordNorm, q)
   const stat = (status: SourceStat['status'], count: number, error?: string): SourceStat => ({
     sourceId: p.id,
     status,
@@ -87,7 +108,7 @@ async function fetchOne(
     query: q,
   })
 
-  const cached = readCache(keywordNorm, p.id)
+  const cached = readCache(cacheKey, p.id)
   if (cached?.fresh) return { results: cached.data, stat: stat('cached', cached.data.length) }
 
   // 熔断中：有旧缓存就用旧的，没有就空手而归
@@ -107,7 +128,7 @@ async function fetchOne(
   try {
     const results = await p.search(q, { signal, timeoutMs: p.timeoutMs })
     circuit.recordSuccess(p.id, results.length)
-    writeCache(keywordNorm, p.id, results, cacheTtl(p))
+    writeCache(cacheKey, p.id, results, cacheTtl(p))
     return { results, stat: stat('ok', results.length) }
   } catch (e) {
     circuit.recordFailure(p.id, e)
@@ -172,13 +193,39 @@ export async function runSearch(args: SearchArgs): Promise<SearchOutcome> {
   // 一来用户可能输入全角「Ｓｏｒａ」，原样透传上游搜不到；
   // 二来中文词派给 HN/arXiv 必然零命中。原文只用于展示与 keyword_text 快照。
   //
-  // 缓存键仍用 keywordNorm（而非派发词）：派发词是 (keywordNorm, 源) 的确定函数，
-  // 且扩展缓存 7 天远长于源缓存的 30min–2h，不会出现同一键对应两个词的情况。
+  // 缓存键同时包含 keywordNorm 与实际派发词：扩展提示、模型或分派策略调整后，
+  // 旧键不能继续复用另一条查询产生的结果。
   try {
     await Promise.all(
       chosen.map(async (p) => {
         const dispatched = queryFor(p, expansion, keywordNorm)
-        const { results, stat } = await fetchOne(p, dispatched, keywordNorm, combined)
+        const fetched = await fetchOne(p, dispatched, keywordNorm, combined)
+        const gateUpstreamNoise = p.id === 'bing' || p.id === 'juejin'
+        const relatedQueries = [
+          dispatched,
+          ...(p.language === 'en'
+            ? expansion.en
+            : p.language === 'zh'
+              ? expansion.zh
+              : /[\p{Script=Han}]/u.test(keywordNorm)
+                ? expansion.zh
+                : expansion.en),
+        ].filter((query, index, all) => query.trim() && all.indexOf(query) === index)
+        const results = gateUpstreamNoise
+          ? fetched.results.filter((result) =>
+              relatedQueries.some((query) => isRelevantResult(result, query)),
+            )
+          : fetched.results
+        // 掘金只有综合相关度接口（search_type=1/2 实测均返回空）；先按真实 ctime
+        // 新到旧推送，避免用户在等待全源初排时先看到多年前旧文。
+        if (p.id === 'juejin') {
+          results.sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
+        }
+        const stat = {
+          ...fetched.stat,
+          count: results.length,
+          filteredCount: fetched.results.length - results.length,
+        }
         stats.push(stat)
         collected.push(...results)
         onPartial?.(p.id, results, stat)
@@ -263,10 +310,10 @@ function markNew(keywordId: number, items: RankedResult[]): number {
 /** 落库，并把行 id 回填到内存对象上 —— AI 评分要靠它把结果写回对应行 */
 function persist(runId: number, items: RankedResult[]): void {
   const stmt = sql(
-    `INSERT INTO results (run_id, source_id, title, url, url_hash, snippet, author, published_at,
+    `INSERT INTO results (run_id, source_id, title, url, url_hash, snippet, author, published_at, discovered_at,
        metrics, dedup_group, cross_refs, is_new, ai_status, relevance, credibility,
        credibility_reasons, language, heat_score, base_score, score, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?,?,?,?)`,
   )
   tx(() => {
     for (const it of items) {
@@ -279,6 +326,7 @@ function persist(runId: number, items: RankedResult[]): void {
         it.snippet ?? null,
         it.author ?? null,
         it.publishedAt ?? null,
+        it.discoveredAt ?? null,
         it.metrics ? JSON.stringify(it.metrics) : null,
         it.dedupGroup,
         it.crossRefs,

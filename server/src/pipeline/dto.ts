@@ -18,6 +18,7 @@ export interface ResultRow {
   snippet: string | null
   author: string | null
   published_at: number | null
+  discovered_at: number | null
   metrics: string | null
   cross_refs: number
   is_new: number
@@ -42,6 +43,7 @@ export interface ResultDto {
   snippet: string | null
   author: string | null
   publishedAt: number | null
+  discoveredAt: number | null
   metrics: Record<string, number> | null
   crossRefs: number
   isNew: boolean
@@ -90,6 +92,7 @@ export function toResultDto(r: ResultRow): ResultDto {
     snippet: r.snippet,
     author: r.author,
     publishedAt: r.published_at,
+    discoveredAt: r.discovered_at,
     metrics: jsonObject(r.metrics),
     crossRefs: r.cross_refs,
     isNew: !!r.is_new,

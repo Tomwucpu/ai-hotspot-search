@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS results (
   snippet             TEXT,
   author              TEXT,
   published_at        INTEGER,
+  discovered_at       INTEGER,              -- 搜索源发现/刷新时间，不能冒充发布时间
   metrics             TEXT,               -- json {points,comments,views,likes}
   dedup_group         TEXT,               -- 同一事件的不同来源共享此值
   cross_refs          INTEGER NOT NULL DEFAULT 1,  -- 组内独立来源数 → 可信度最强信号

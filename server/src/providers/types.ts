@@ -4,6 +4,8 @@ export interface RawResult {
   snippet?: string
   author?: string
   publishedAt?: number // epoch ms
+  /** 搜索源的索引/刷新时间，不等同于内容发布时间。 */
+  discoveredAt?: number // epoch ms
   metrics?: {
     points?: number
     comments?: number

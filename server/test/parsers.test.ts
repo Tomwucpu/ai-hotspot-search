@@ -61,6 +61,8 @@ describe('provider 解析器（真实响应 fixture）', () => {
       expect(r.title).toBeTruthy()
       expect(r.url).toMatch(/^https?:\/\//)
       expect(r.sourceId).toBe('bing')
+      expect(r.publishedAt).toBeUndefined()
+      expect(r.discoveredAt).toBeGreaterThan(Date.parse('2020-01-01'))
     }
   })
 

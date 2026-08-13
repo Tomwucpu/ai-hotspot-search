@@ -91,9 +91,18 @@ export function ResultCard({
               </span>
             )}
 
-            {(item.publishedAt || item.createdAt) && (
-              <span className="text-xs text-slate-500">{relTime(item.publishedAt ?? item.createdAt)}</span>
-            )}
+            {item.publishedAt ? (
+              <span className="text-xs text-slate-500" title="内容发布时间">
+                发布于 {relTime(item.publishedAt)}
+              </span>
+            ) : item.discoveredAt || item.createdAt ? (
+              <span
+                className="text-xs text-slate-400"
+                title="来源未提供内容发布时间；这里显示搜索源发现或本站收录时间"
+              >
+                收录于 {relTime(item.discoveredAt ?? item.createdAt)}
+              </span>
+            ) : null}
             {item.metrics && (
               <span className="text-xs text-slate-500">{metricsText(item.metrics)}</span>
             )}

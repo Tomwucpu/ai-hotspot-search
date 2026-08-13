@@ -180,7 +180,7 @@ function freshness(publishedAt: number | undefined, nowMs: number): number {
 export function ruleRelevance(r: RawResult, query: string): number {
   const q = toHalfWidth(query).toLowerCase().trim()
   if (!q) return 50
-  const terms = q.split(/\s+/).filter(Boolean)
+  const terms = queryTerms(q)
   const title = toHalfWidth(r.title).toLowerCase()
   const snippet = toHalfWidth(r.snippet ?? '').toLowerCase()
 
@@ -192,6 +192,59 @@ export function ruleRelevance(r: RawResult, query: string): number {
   // 整串命中标题额外加分
   if (terms.length > 1 && title.includes(q)) score += 20
   return Math.min(100, Math.round(score))
+}
+
+/**
+ * 上游召回的最低质量闸门。
+ *
+ * 搜索接口会返回只命中一个普通字/词的兜底结果，例如查询“胖东来许昌老店关闭”时，
+ * Bing 返回“胖”的字典页，掘金返回只含“关闭”的旧技术文。多词查询至少命中两项；
+ * 单词查询仍保留正常召回。
+ */
+export function isRelevantResult(r: RawResult, query: string): boolean {
+  const terms = queryTerms(query)
+  if (!terms.length) return true
+
+  const haystack = toHalfWidth(`${r.title}\n${r.snippet ?? ''}`).toLowerCase()
+  const matched = terms.filter((term) => haystack.includes(term))
+  if (terms.length === 1) return matched.length === 1
+  // 两词查询（如“QQ 更新”）必须两项都命中；否则仍会保留只谈“更新”的旧文。
+  if (terms.length === 2) return matched.length === 2
+  return matched.length >= Math.min(2, terms.length)
+}
+
+function queryTerms(query: string): string[] {
+  const normalized = toHalfWidth(query).toLowerCase().trim()
+  if (!normalized) return []
+
+  const locale = /[\p{Script=Han}]/u.test(normalized) ? 'zh-CN' : 'en'
+  const parts = [...new Intl.Segmenter(locale, { granularity: 'word' }).segment(normalized)]
+  const segmented: string[] = []
+  let hanRun = ''
+  let hanRunEnd = -1
+  const flushHanRun = () => {
+    if (hanRun.length > 1) segmented.push(hanRun)
+    hanRun = ''
+    hanRunEnd = -1
+  }
+
+  for (const part of parts) {
+    if (!part.isWordLike) continue
+    const term = part.segment.trim().replace(/[’']s$/i, '')
+    if (!term) continue
+    if (/^[\p{Script=Han}]$/u.test(term)) {
+      if (hanRun && part.index !== hanRunEnd) flushHanRun()
+      hanRun += term
+      hanRunEnd = part.index + part.segment.length
+      continue
+    }
+    flushHanRun()
+    segmented.push(term)
+  }
+  flushHanRun()
+
+  const useful = segmented.filter(Boolean)
+  return [...new Set(useful.length ? useful : [normalized])]
 }
 
 /**

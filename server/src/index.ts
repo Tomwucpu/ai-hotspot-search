@@ -170,6 +170,7 @@ app.get(
                 snippet: r.snippet ?? null,
                 author: r.author ?? null,
                 publishedAt: r.publishedAt ?? null,
+                discoveredAt: r.discoveredAt ?? null,
                 metrics: r.metrics ?? null,
                 crossRefs: r.crossRefs,
                 alsoFrom: r.alsoFrom,

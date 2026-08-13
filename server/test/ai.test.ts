@@ -50,6 +50,13 @@ describe('扩展词分派（中文词派给 HN 必然零命中，这是刚需不
     expect(queryFor(providerMap.get('hackernews')!, e, 'sora')).toBe('sora')
     expect(queryFor(providerMap.get('juejin')!, e, 'sora')).toBe('sora')
   })
+
+  it('中文源与 Bing 强制优先使用用户原词，避免长事件被压缩成宽泛短词', () => {
+    const e = expansion({ zh: ['胖东来 许昌 老店 关闭'], language: 'zh' })
+    const original = '胖东来许昌老店关闭周边商户发声'
+    expect(queryFor(providerMap.get('juejin')!, e, original)).toBe(original)
+    expect(queryFor(providerMap.get('bing')!, e, original)).toBe(original)
+  })
 })
 
 // ── 流式摘要的增量抽取 ───────────────────────────────────────────────

@@ -9,6 +9,8 @@ import type { Parser, RawResult, SearchOpts, SearchProvider } from './types.js'
  * 实测（2026-08）：普通 UA 直接请求 bing.com/search 的 HTML 会返回 CAPTCHA 页
  * （<div class="captcha">），先取 cookie 再请求也一样。而同一 URL 加 &format=rss
  * 稳定返回 200 的 RSS，含 title/link/description/pubDate，不触发人机验证。
+ * 注意：pubDate 是 Bing 的索引/刷新时间，并非落地页的文章发布时间。静态官网、
+ * 百科页面也会拿到当天时间，因此只能记作 discoveredAt，不能参与时效评分。
  *
  * 已实测的限制（决定了它能干什么、不能干什么）：
  *  1. 固定 10 条，`&first=11` 翻页参数被忽略，返回结果与第一页完全一致
@@ -45,12 +47,12 @@ export const parseBingRss: Parser = (body) => {
     if (!it.title || !it.link) continue
     // pubDate 是本地化的中文星期格式（如「週二, 11 8月 2026 05:33:00 GMT」），
     // Date 解析不了；只取末尾的 GMT 时间部分。
-    const publishedAt = parseRssDate(it.pubDate)
+    const discoveredAt = parseRssDate(it.pubDate)
     out.push({
       title: stripHtml(String(it.title)),
       url: String(it.link),
       snippet: stripHtml(it.description ? String(it.description) : '').slice(0, 300),
-      publishedAt,
+      discoveredAt,
       sourceId: 'bing',
     })
   }

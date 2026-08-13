@@ -118,7 +118,7 @@ beforeAll(() => {
     crossRefs: 2,
     language: 'zh',
     heatScore: 1,
-    // 无 published_at，time 游标必须回落到 created_at。
+    // 无 published_at：只能展示收录时间，不能在“按发布时间”里冒充最新。
     publishedAt: null,
     createdAt: 4_000,
   })
@@ -187,7 +187,7 @@ describe('M3 多维筛选与游标分页', () => {
     ])
   })
 
-  it('time 游标对无 published_at 的记录使用 created_at，翻页不重不漏', async () => {
+  it('time 排序把真实发布时间置前，无发布时间的记录置底且翻页不重不漏', async () => {
     const first = await get<{ items: { id: number; title: string }[]; nextCursor: string | null }>(
       `/api/results?q=${encodeURIComponent(marker)}&sort=time&dedupe=true&limit=2`,
     )
@@ -199,9 +199,16 @@ describe('M3 多维筛选与游标分页', () => {
     expect(new Set(all.map((x) => x.id)).size).toBe(3)
     expect(all.map((x) => x.title)).toEqual([
       expect.stringContaining('大模型推理突破'),
-      expect.stringContaining('AI 工具发布'),
       expect.stringContaining('Rust 教程'),
+      expect.stringContaining('AI 工具发布'),
     ])
+  })
+
+  it('时间筛选只认真实发布时间，不把 created_at 当成文章发布时间', async () => {
+    const page = await get<{ items: { title: string }[] }>(
+      `/api/results?q=${encodeURIComponent(marker)}&from=3500&dedupe=true&limit=20`,
+    )
+    expect(page.items.map((x) => x.title)).toEqual([expect.stringContaining('大模型推理突破')])
   })
 
   it('heat 使用归一互动热度而非交叉印证数', async () => {

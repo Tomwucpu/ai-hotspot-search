@@ -14,6 +14,7 @@ export interface SearchResultItem {
   snippet: string | null
   author: string | null
   publishedAt: number | null
+  discoveredAt: number | null
   metrics: Record<string, number> | null
   crossRefs: number
   alsoFrom: string[]
@@ -56,6 +57,7 @@ export interface PartialSearchResult {
   snippet?: string
   author?: string
   publishedAt?: number
+  discoveredAt?: number
   metrics?: Record<string, number>
   language: 'zh' | 'en' | 'mixed'
   createdAt: number
@@ -68,6 +70,7 @@ export interface SourceStat {
   ms: number
   error?: string
   query?: string
+  filteredCount?: number
 }
 
 export interface Summary {

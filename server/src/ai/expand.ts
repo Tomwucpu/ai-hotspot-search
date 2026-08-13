@@ -31,6 +31,16 @@ function fallbackOf(keywordNorm: string): Expansion {
   }
 }
 
+/** 原查询必须优先。模型偶尔会把长事件词缩成宽泛短词，导致上游只按单字召回。 */
+function originalFirst(values: string[], keywordNorm: string): string[] {
+  const normalized = keywordNorm.trim()
+  if (!normalized) return values.filter((value) => value.trim())
+  const rest = values.filter(
+    (value) => value.trim() && value.trim().toLowerCase() !== normalized.toLowerCase(),
+  )
+  return [normalized, ...rest].slice(0, 3)
+}
+
 function readCache(keywordNorm: string): Expansion | null {
   const row = sql<{ expanded: string; intent: string; language: string; expires_at: number }>(
     `SELECT expanded, intent, language, expires_at FROM query_expansions WHERE keyword_norm = ?`,
@@ -44,7 +54,14 @@ function readCache(keywordNorm: string): Expansion | null {
       intent: row.intent,
       language: row.language,
     })
-    return parsed.success ? { ...parsed.data, origin: 'cache' } : null
+    if (!parsed.success) return null
+    const originalLanguage = CJK.test(keywordNorm) ? 'zh' : 'en'
+    return {
+      ...parsed.data,
+      zh: originalLanguage === 'zh' ? originalFirst(parsed.data.zh, keywordNorm) : parsed.data.zh,
+      en: originalLanguage === 'en' ? originalFirst(parsed.data.en, keywordNorm) : parsed.data.en,
+      origin: 'cache',
+    }
   } catch {
     return null
   }
@@ -100,11 +117,20 @@ export async function expandQuery(keywordNorm: string, signal?: AbortSignal): Pr
     )
 
     // 模型偶尔会把某一侧给成空数组；补上原词，保证每个源都有词可派
+    const originalLanguage = CJK.test(keywordNorm) ? 'zh' : 'en'
     const e: ExpansionPayload = {
       ...parsed,
-      zh: parsed.zh.length ? parsed.zh : [keywordNorm],
-      en: parsed.en.length ? parsed.en : [keywordNorm],
+      zh:
+        originalLanguage === 'zh'
+          ? originalFirst(parsed.zh, keywordNorm)
+          : parsed.zh.filter((value) => value.trim()).slice(0, 3),
+      en:
+        originalLanguage === 'en'
+          ? originalFirst(parsed.en, keywordNorm)
+          : parsed.en.filter((value) => value.trim()).slice(0, 3),
     }
+    if (!e.zh.length) e.zh = [keywordNorm]
+    if (!e.en.length) e.en = [keywordNorm]
     writeCache(keywordNorm, e)
     return { ...e, origin: 'ai' }
   } catch (err) {
@@ -123,10 +149,11 @@ export async function expandQuery(keywordNorm: string, signal?: AbortSignal): Pr
 export function queryFor(p: SearchProvider, e: Expansion, keywordNorm: string): string {
   const pick = (arr: string[]) => arr.find((s) => s.trim()) ?? keywordNorm
   if (p.language === 'en') return pick(e.en)
-  if (p.language === 'zh') return pick(e.zh)
+  // 中文站点对长事件原文通常比模型压缩后的宽泛词更准；跨语种查询仍使用译词。
+  if (p.language === 'zh') return CJK.test(keywordNorm) ? keywordNorm : pick(e.zh)
   // 双语源（Bing）跟着**原查询**的语种走：它的市场参数由查询语种决定，
   // 硬派一个翻译过的词反而会把用户带到另一个语言市场的结果里。
-  return e.language === 'en' ? pick(e.en) : pick(e.zh)
+  return CJK.test(keywordNorm) ? keywordNorm : e.language === 'en' ? pick(e.en) : pick(e.zh)
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
