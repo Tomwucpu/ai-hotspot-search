@@ -9,6 +9,16 @@ export interface Job {
   max_attempts: number
 }
 
+export interface KeywordJobStatus {
+  id: number
+  status: 'pending' | 'running' | 'failed'
+  attempts: number
+  maxAttempts: number
+  runAt: number
+  lockedAt: number | null
+  lastError: string | null
+}
+
 export interface EnqueueOpts {
   runAt?: number
   /** 同 key 的 pending/running 任务只保留一条 —— 避免同一关键词被重复排队 */
@@ -97,6 +107,93 @@ export const queue = {
     return sql<{ status: string; n: number }>(
       `SELECT status, count(*) AS n FROM jobs GROUP BY status`,
     ).all()
+  },
+
+  /** 关键词页只关心仍在执行链路中的任务，以及最后一次失败。 */
+  keywordStatuses(keywordIds: number[]): Map<number, KeywordJobStatus> {
+    const ids = [...new Set(keywordIds)].filter((id) => Number.isInteger(id) && id > 0)
+    if (!ids.length) return new Map()
+    const active = sql<{
+      keyword_id: number
+      id: number
+      status: KeywordJobStatus['status']
+      attempts: number
+      max_attempts: number
+      run_at: number
+      locked_at: number | null
+      last_error: string | null
+    }>(
+      `SELECT CAST(substr(dedup_key, length('keyword:') + 1) AS INTEGER) AS keyword_id,
+              id, status, attempts, max_attempts, run_at, locked_at, last_error
+         FROM jobs
+        WHERE dedup_key IN (${ids.map(() => '?').join(',')})
+          AND status IN ('pending', 'running')`,
+    ).all(...ids.map((id) => `keyword:${id}`))
+
+    const out = new Map(
+      active.map((row) => [
+        row.keyword_id,
+        {
+          id: row.id,
+          status: row.status,
+          attempts: row.attempts,
+          maxAttempts: row.max_attempts,
+          runAt: row.run_at,
+          lockedAt: row.locked_at,
+          lastError: row.last_error,
+        },
+      ]),
+    )
+    const missing = ids.filter((id) => !out.has(id))
+    if (!missing.length) return out
+
+    // 失败任务 complete/fail 时会清掉 dedup_key，需从 payload 里回看最近一次。
+    const failed = sql<{
+      keyword_id: number
+      id: number
+      status: 'failed'
+      attempts: number
+      max_attempts: number
+      run_at: number
+      locked_at: number | null
+      last_error: string | null
+    }>(
+      `WITH ranked AS (
+         SELECT CAST(json_extract(payload, '$.keywordId') AS INTEGER) AS keyword_id,
+                id, status, attempts, max_attempts, run_at, locked_at, last_error,
+                ROW_NUMBER() OVER (
+                  PARTITION BY CAST(json_extract(payload, '$.keywordId') AS INTEGER)
+                  ORDER BY updated_at DESC, id DESC
+                ) AS rn
+           FROM jobs
+          WHERE type = 'keyword:run'
+            AND CAST(json_extract(payload, '$.keywordId') AS INTEGER)
+                IN (${missing.map(() => '?').join(',')})
+       )
+       SELECT keyword_id, id, status, attempts, max_attempts, run_at, locked_at, last_error
+         FROM ranked WHERE rn = 1 AND status = 'failed'`,
+    ).all(...missing)
+    for (const row of failed) {
+      out.set(row.keyword_id, {
+        id: row.id,
+        status: row.status,
+        attempts: row.attempts,
+        maxAttempts: row.max_attempts,
+        runAt: row.run_at,
+        lockedAt: row.locked_at,
+        lastError: row.last_error,
+      })
+    }
+    return out
+  },
+
+  /** 停用或删除关键词时撤销尚未领取的自动任务；运行中的任务由 worker 的二次状态检查兜底。 */
+  cancelPendingKeyword(id: number): number {
+    return sql(
+      `UPDATE jobs SET status='done', dedup_key=NULL, last_error='keyword disabled', updated_at=?
+        WHERE status='pending' AND dedup_key=?
+          AND json_extract(payload, '$.trigger') = 'scheduled'`,
+    ).run(now(), `keyword:${id}`).changes
   },
 
   newWorkerId: () => randomUUID().slice(0, 8),

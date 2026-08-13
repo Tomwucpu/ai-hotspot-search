@@ -1,0 +1,29 @@
+{
+  "ok": 1,
+  "data": {
+    "realtime": [
+      {
+        "topic_flag": 1,
+        "label_name": "新",
+        "word_scheme": "#DeepSeek发布V4Pro正式版#",
+        "note": "DeepSeek发布V4Pro正式版",
+        "flag": 1,
+        "num": 189856,
+        "word": "DeepSeek发布V4Pro正式版",
+        "realpos": 20,
+        "rank": 19
+      },
+      {
+        "topic_flag": 0,
+        "label_name": "热",
+        "word_scheme": "最能接话的机器人手机",
+        "note": "最能接话的机器人手机",
+        "flag": 2,
+        "num": 78873,
+        "word": "最能接话的机器人手机",
+        "realpos": 50,
+        "rank": 49
+      }
+    ]
+  }
+}

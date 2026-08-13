@@ -6,10 +6,11 @@ import { runSearch } from '../pipeline/search.js'
 import { toResultDto, type ResultRow } from '../pipeline/dto.js'
 import { circuit } from '../http/circuit.js'
 import { rateLimiter } from '../http/rateLimiter.js'
-import { providers } from '../providers/index.js'
+import { providers, trendingProviders } from '../providers/index.js'
 import { queue } from '../jobs/queue.js'
 import { loadSummary } from '../ai/summarize.js'
 import { toHalfWidth } from '../lib/text.js'
+import type { RawResult } from '../providers/types.js'
 
 export { toResultDto, type ResultDto } from '../pipeline/dto.js'
 
@@ -141,6 +142,8 @@ export const searchRoutes = new Hono()
           kind: p.kind,
           language: p.language,
           authority: p.authority,
+          capabilities: p.capabilities ?? ['search'],
+          timeoutMs: p.timeoutMs,
           circuitOpenUntil: circuit.openUntil(p.id),
           failCount: h?.fail_count ?? 0,
           zeroStreak: h?.zero_streak ?? 0,
@@ -153,7 +156,58 @@ export const searchRoutes = new Hono()
     }),
   )
 
+  .get('/trending', async (c) => {
+    const items = await Promise.all(
+      trendingProviders.map(async (provider) => {
+        const started = Date.now()
+        const cached = readTrendingCache(provider.id)
+        if (cached?.fresh) return cached.items
+        if (circuit.isOpen(provider.id)) return cached?.items ?? []
+        if (!rateLimiter.tryAcquire(provider.id)) return cached?.items ?? []
+        try {
+          const results = await provider.search('', { limit: 50 })
+          circuit.recordSuccess(provider.id, results.length)
+          writeTrendingCache(provider.id, results)
+          return results
+        } catch (error) {
+          circuit.recordFailure(provider.id, error)
+          console.warn(
+            `[trending] ${provider.id} ${Date.now() - started}ms 失败：${error instanceof Error ? error.message : String(error)}`,
+          )
+          return cached?.items ?? []
+        }
+      }),
+    )
+    return c.json({ items: items.flat() })
+  })
+
   .get('/jobs', (c) => c.json({ stats: queue.stats() }))
+
+interface TrendingCacheRow {
+  payload: string
+  expires_at: number
+}
+
+function readTrendingCache(sourceId: string): { fresh: boolean; items: RawResult[] } | null {
+  const row = sql<TrendingCacheRow>(
+    `SELECT payload, expires_at FROM cache WHERE keyword_norm = ? AND source_id = ?`,
+  ).get('__trending__', sourceId)
+  if (!row) return null
+  try {
+    return { fresh: row.expires_at > Date.now(), items: JSON.parse(row.payload) as RawResult[] }
+  } catch {
+    return null
+  }
+}
+
+function writeTrendingCache(sourceId: string, items: RawResult[]): void {
+  const current = Date.now()
+  sql(
+    `INSERT INTO cache (keyword_norm, source_id, payload, created_at, expires_at) VALUES (?,?,?,?,?)
+     ON CONFLICT(keyword_norm, source_id) DO UPDATE SET payload=excluded.payload,
+       created_at=excluded.created_at, expires_at=excluded.expires_at`,
+  ).run('__trending__', sourceId, JSON.stringify(items), current, current + 10 * 60_000)
+}
 
 function sortValue(r: ResultRow, sort: keyof typeof SORTS): number {
   switch (sort) {

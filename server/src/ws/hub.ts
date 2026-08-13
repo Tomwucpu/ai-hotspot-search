@@ -1,6 +1,7 @@
 import type { WSContext } from 'hono/ws'
 import type { RawResult } from '../providers/types.js'
 import type { TextLanguage } from '../lib/text.js'
+import type { KeywordUpdateEvent } from '../services/keywordUpdates.js'
 
 /**
  * server → client 消息。
@@ -29,20 +30,24 @@ export type ServerMessage =
   | { type: 'search:error'; requestId: string; message: string }
   | { type: 'ai:status'; requestId?: string; available: boolean; reason?: string; text?: string }
   | { type: 'provider:status'; sourceId: string; status: string; detail?: string }
-  | { type: 'keyword:update'; keywordId: number; keywordText: string; newCount: number; topItems: unknown[] }
+  | KeywordUpdateEvent
+  | { type: 'connection:ready'; serverTime: number; lastSeenAt: number; replayed: number }
+  | { type: 'ping'; t: number }
   | { type: 'pong'; t: number }
 
 export type ClientMessage =
   | { type: 'search'; requestId: string; q: string; providers?: string[] }
   | { type: 'cancel'; requestId: string }
   | { type: 'ping' }
+  | { type: 'pong'; t?: number }
 
 interface Conn {
   ws: WSContext
   alive: boolean
   /** 该连接进行中的查询 → AbortController，支持 cancel */
   inflight: Map<string, AbortController>
-  lastSeenAt: number
+  /** 客户端确认收到的最后一条增量通知时间，用于断线补偿。 */
+  lastSeenAt: number | null
 }
 
 /**
@@ -53,8 +58,8 @@ interface Conn {
 class WsHub {
   private conns = new Set<Conn>()
 
-  add(ws: WSContext): Conn {
-    const conn: Conn = { ws, alive: true, inflight: new Map(), lastSeenAt: Date.now() }
+  add(ws: WSContext, lastSeenAt: number | null = null): Conn {
+    const conn: Conn = { ws, alive: true, inflight: new Map(), lastSeenAt }
     this.conns.add(conn)
     return conn
   }

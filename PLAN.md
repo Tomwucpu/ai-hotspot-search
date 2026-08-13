@@ -24,9 +24,9 @@
 | **掘金** | `api.juejin.cn/search_api/v1/search` — 反爬弱 | ⭐ | ✅ M1 |
 | **Bing** | `bing.com/search?q=...&format=rss` — **RSS 端点，非爬 HTML** | ⭐ | ✅ M1 |
 | **arXiv** | `export.arxiv.org/api/query` — 免费无 key | ⭐ | ✅ M1 |
-| **B站** | `api.bilibili.com/x/web-interface/search/type` — 需 **WBI 签名** | ⭐⭐⭐ | M5 |
-| **36氪** | `gateway.36kr.com` 搜索 API | ⭐⭐ | M5 |
-| **微博** | 热搜榜 `ajax/side/hotSearch`（**仅 trending，不支持关键词搜索**） | ⭐⭐ | M5 |
+| **B站** | `api.bilibili.com/x/web-interface/wbi/search/type` — **WBI 签名** | ⭐⭐⭐ | ✅ M5 |
+| **36氪** | `gateway.36kr.com` 搜索 API | ⭐⭐ | ✅ M5 |
+| **微博** | 热搜榜 `ajax/side/hotSearch`（**仅 trending，不支持关键词搜索**） | ⭐⭐ | ✅ M5 |
 | **知乎** | `api/v4/search_v3` — 需 `x-zse-96` 签名 | ⭐⭐⭐⭐ | 待定 |
 | **X / Twitter** | ~~复用 Bing + `site:x.com`~~ **方案作废，见下** | — | 需另找路径 |
 | **Google** | 爬虫 + 住宅代理池 + 可能需 Playwright | ⭐⭐⭐⭐⭐ | 可选 |
@@ -280,6 +280,8 @@ keywords          id, user_id, text, text_norm(UNIQUE), enabled, interval_minute
                   providers(json), notify, note, tags(json),
                   last_run_at, next_run_at, created_at, updated_at, deleted_at
 keyword_seen      keyword_id, url_hash, first_seen_at
+keyword_updates   id, keyword_id, keyword_text(快照), new_count,
+                  top_items(json), created_at
 queries           id, user_id, keyword_norm, created_at, hit_count
 query_expansions  keyword_norm, expanded(json), intent, language, expires_at
 search_runs       id, query_id, keyword_id, keyword_text(快照), trigger,
@@ -350,12 +352,43 @@ GET  /api/usage                   # LLM 用量与成本
 | **M1** ✅ 已完成 | Hono+Zod 骨架、SQLite schema、jobs 表 + worker、HttpClient（UA池/限流/熔断）、**HN + 掘金 + Bing + arXiv** 四源、**WS 通道**、**keywords CRUD**、React 搜索页 + 关键词管理页 | 能搜、能管关键词 |
 | **M2** ✅ 已完成 | AI 分析服务：Query Expansion + 批量评估 + 流式摘要 + 成本护栏 | AI 能力全部上线 |
 | **M3** ✅ 已完成（2026-08-13） | 展示服务：多维排序筛选、游标分页、FTS5 站内搜索、异步评分 UI | 信息组织完整 |
-| **M4**（2 天） | 定时调度、增量判定、WS 推送、心跳重连断线补偿、关键词管理页 | 定时热点闭环 |
-| **M5**（2 天） | B站（WBI）+ 36氪 + 微博热搜榜、解析器快照测试、源状态页、Docker 部署 | 可长期运行 |
+| **M4** ✅ 已完成（2026-08-13） | 定时调度、增量判定、WS 推送、心跳重连断线补偿、关键词管理页 | 定时热点闭环 |
+| **M5** ✅ 已完成（2026-08-13） | B站（WBI）+ 36氪 + 微博热搜榜、解析器快照测试、源状态页、Docker 部署 | 可长期运行 |
 
 M1 实际交付超出原计划：定时调度、增量判定、WS 推送、游标分页、FTS5 建表、关键词管理页都已一并落地（原属 M3/M4）。**Query Expansion 的价值也被 M1 实测抬高了**——中文关键词在 HN/arXiv 上必然零命中，英文词在掘金上同理，跨语种扩展不是锦上添花而是刚需。
 
 M2 顺手补掉的 M3 内容：`tags` 维度筛选、`/api/usage` 用量接口、`/api/summaries/:runId`、异步评分的 UI 处理（骨架屏 + 原地更新 + 用户触发重排）。M3 已在 2026-08-13 收尾：回车后站内结果先出、实时结果置顶高亮并按 URL 合并，筛选侧栏与六维排序接入 `/api/results`，游标无限滚动完成；FTS5 对短词/特殊字符增加安全回退，历史重复 URL 默认折叠，并补齐内容语种与源内归一热度两个持久化维度。
+
+M4 已在 2026-08-13 收尾：M1 提前落地的 SQLite 任务队列、每分钟调度、`keyword_seen` 增量判定与基础关键词 CRUD 经完整审计后补齐可靠性闭环。增量通知改为先写入 `keyword_updates` 再广播；客户端重连携带 `lastSeenAt`，服务端按顺序分页补推离线期间事件。关键词页补齐来源、通知、标签、备注、启停、执行进度、批量操作与软删/永久删除的完整交互。
+
+M5 已在 2026-08-13 收尾：关键词搜索新增 B站与 36氪，微博以独立 `trending` 能力接入热搜榜，不会被误派到关键词 fan-out。七个解析器都有响应 fixture 与非空关键字段断言（36氪当前出口 TLS 不通，fixture 为兼容字段样本，待在可连通网络更新为现场快照）；新增源状态页展示熔断、连续空结果、配额、最近成功与错误。生产部署由 Hono 同端口托管 Vite 构建产物，Docker Compose 持久化 SQLite 并配置健康检查。
+
+### M5 落地时补充的技术决策
+
+| 决策 | 实际 | 原因 |
+|---|---|---|
+| Provider 能力模型 | 新增 `capabilities: search | trending`；微博只注册 `trending` | 微博热搜不支持关键词，若混入默认 Provider 列表会把整榜伪装成任意关键词的结果 |
+| B站 WBI | nav 动态取 img/sub key，标准 mixin + MD5 签名；finger/spi 获取匿名 buvid | WBI key 会变，不能把 key 写死；匿名 cookie 是公开搜索请求的基本上下文 |
+| B站风控语义 | `code=0` 但只有 `v_voucher` 时抛错，交给缓存/熔断降级 | 这是风控挑战，不是“查询正常但 0 条”；记成功会掩盖源已不可用 |
+| 36氪解析 | 兼容 `itemList/templateMaterial` 与历史嵌套 list，按文章字段去重判定 | 非公开 API 字段容易小改；只写一条固定路径最容易静默空数组 |
+| 微博热榜 | `/api/trending` 走独立 10 分钟缓存、限流与熔断 | 首页访问不应每次直打上游，热榜也需要与关键词搜索同等级的可靠性保护 |
+| 源状态 UI | 文字 + 图标 + 色彩共同表达状态，30s 刷新，提供错误恢复 | 运维状态不能只靠红绿；需要兼顾色觉、键盘、移动端与深浅色主题 |
+| 容器形态 | 单 Node 进程托管前端静态资源、API、WS；SQLite 单独持久卷 | 单人自用减少反向代理与多容器运维成本，同时保留 WAL 数据 |
+| 真实联调结果 | 微博返回 50 条热搜；B站 fingerprint + WBI 返回 20 条视频；36氪当前环境 TLS 握手失败 | 新源可用路径已验证；上游限制会被显式识别为失败，单源降级不影响产品整体可用 |
+
+### M4 落地时补充的技术决策
+
+| 决策 | 实际 | 原因 |
+|---|---|---|
+| 断线补偿游标 | 通知事件使用严格单调的 `created_at`；客户端仅在收到事件/握手后推进本地 `lastSeenAt` | 只传连接时间无法判断最后实际收到哪条；同毫秒多事件还可能漏掉后一条 |
+| 通知可靠性 | `keyword_updates` 先落库再 WS 广播，默认保留 7 天；重连按游标分批补推 | 进程重启、网络闪断都不能吞掉定时热点的核心产出 |
+| 新连接基线 | 首次连接不回放旧历史，但服务端下发安全游标；后续连接只补这条游标之后的事件 | 避免第一次打开页面被历史通知轰炸，同时消除握手与首条通知之间的竞态 |
+| 心跳语义 | 服务端每 30s 发 `ping`，客户端回 `pong`；无响应两轮后关闭，客户端 1s→30s 指数退避重连 | 区分应用消息与心跳响应，连接状态可被全局 UI 准确展示 |
+| 任务 payload | `keyword:run` 只存 `keywordId + trigger`，worker 执行时读取最新文本与来源配置 | 排队期间改名/换来源时，不能继续拿陈旧 payload 抓取并写错历史快照 |
+| 停用竞态 | worker 领取自动任务时再次检查 `enabled/deleted_at`；通知前再查一次当前状态 | 关键词在排队或抓取期间停用/删除后，不应继续自动执行或发通知 |
+| 执行进度 | 关键词 DTO 合并 SQLite jobs 的 `pending/running/failed` 状态与重试信息 | “立即执行”不能只提示已排队，用户需要知道任务仍在等、正在跑还是失败 |
+| 关键词页形态 | 桌面端数据工作台、移动端卡片；完整编辑弹窗与显式删除模式选择 | 宽表格在手机上不可用；原生 `confirm` 无法清楚表达软删与永久删除的成本差异 |
+| 动效与可访问性 | 只用 transform/opacity 做进入、进度、通知和弹窗动效；44px 目标、焦点态、ARIA、`prefers-reduced-motion` | 保持交互流畅，同时避免布局抖动并照顾键盘与减弱动效用户 |
 
 ### M3 落地时补充的技术决策
 

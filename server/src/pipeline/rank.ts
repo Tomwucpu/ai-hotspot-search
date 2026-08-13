@@ -223,7 +223,7 @@ export function assessCredibility(r: {
   score += (authority - 0.5) * 0.4
   if (authority >= 0.8) reasons.push('一手信源')
 
-  // 一手出处：论文/官方域名
+  // 一手出处：论文/官方域名。媒体自身的文章域名不能算“一手出处”。
   if (/arxiv\.org|doi\.org|github\.com|openai\.com|anthropic\.com|\.gov|\.edu/i.test(r.url)) {
     score += 0.1
     if (!reasons.includes('一手信源')) reasons.push('含原始出处链接')

@@ -98,11 +98,15 @@ export type ServerMessage =
   | { type: 'provider:status'; sourceId: string; status: string; detail?: string }
   | {
       type: 'keyword:update'
+      eventId: number
       keywordId: number
       keywordText: string
       newCount: number
       topItems: { title: string; url: string; sourceId: string; importance?: Importance | null }[]
+      createdAt: number
+      replayed?: boolean
     }
+  | { type: 'connection:ready'; serverTime: number; lastSeenAt: number; replayed: number }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number }
 
@@ -139,6 +143,17 @@ export interface Keyword {
   updatedAt: number
   newCount: number
   totalSeen: number
+  job: KeywordJob | null
+}
+
+export interface KeywordJob {
+  id: number
+  status: 'pending' | 'running' | 'failed'
+  attempts: number
+  maxAttempts: number
+  runAt: number
+  lockedAt: number | null
+  lastError: string | null
 }
 
 export interface ProviderInfo {
@@ -147,6 +162,8 @@ export interface ProviderInfo {
   kind: string
   language: string
   authority: number
+  capabilities: Array<'search' | 'trending'>
+  timeoutMs: number
   circuitOpenUntil: number | null
   failCount: number
   zeroStreak: number
@@ -156,11 +173,23 @@ export interface ProviderInfo {
   quotaRemaining: number
 }
 
+export interface TrendingItem {
+  title: string
+  url: string
+  snippet?: string
+  publishedAt?: number
+  metrics?: Record<string, number>
+  sourceId: string
+}
+
 export const SOURCE_LABEL: Record<string, string> = {
   hackernews: 'HN',
   juejin: '掘金',
   bing: 'Bing',
   arxiv: 'arXiv',
+  bilibili: 'B站',
+  '36kr': '36氪',
+  weibo: '微博',
 }
 
 export const SOURCE_COLOR: Record<string, string> = {
@@ -168,6 +197,9 @@ export const SOURCE_COLOR: Record<string, string> = {
   juejin: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',
   bing: 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300',
   arxiv: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300',
+  bilibili: 'bg-pink-100 text-pink-800 dark:bg-pink-950 dark:text-pink-300',
+  '36kr': 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300',
+  weibo: 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300',
 }
 
 /**

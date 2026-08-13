@@ -28,6 +28,8 @@ export interface SearchProvider {
   authority: number
   /** 主要语种，用于 Query Expansion 后的分派 */
   language: 'zh' | 'en' | 'mixed'
+  /** 默认同时参与实时搜索与定时关键词；微博只支持 trending。 */
+  capabilities?: Array<'search' | 'trending'>
   timeoutMs: number
   search(q: string, opts?: SearchOpts): Promise<RawResult[]>
 }

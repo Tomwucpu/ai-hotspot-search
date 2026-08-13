@@ -9,7 +9,7 @@ import { EXPANSION_SCHEMA, expansionSchema, type ExpansionPayload } from './sche
  * Query Expansion —— 查询前跑，结果强缓存 7 天。
  *
  * M1 实测把它的定位从「锦上添花」抬成了刚需：中文关键词在 HackerNews/arXiv 上
- * 必然零命中，英文词在掘金上同理。不做跨语种扩展，一半的源等于白派。
+ * 必然零命中，英文词在掘金/B站/36氪上同理。不做跨语种扩展，一半的源等于白派。
  */
 
 export interface Expansion extends ExpansionPayload {

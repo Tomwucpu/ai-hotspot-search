@@ -53,4 +53,7 @@ export const rateLimiter = new RateLimiter({
   hackernews: 60,
   juejin: 30,
   arxiv: 15,
+  bilibili: 10,
+  '36kr': 15,
+  weibo: 6,
 })

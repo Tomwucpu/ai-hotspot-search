@@ -40,6 +40,26 @@ export interface FetchOptions {
   cookie?: string
 }
 
+const cookieJars = new Map<string, Map<string, string>>()
+
+function cookieHeader(jar: Map<string, string>): string {
+  return [...jar].map(([name, value]) => `${name}=${value}`).join('; ')
+}
+
+function updateCookies(jar: Map<string, string>, header: string | string[] | undefined): void {
+  const lines = Array.isArray(header) ? header : header ? [header] : []
+  for (const line of lines) {
+    const first = line.split(';', 1)[0]?.trim()
+    if (!first) continue
+    const at = first.indexOf('=')
+    if (at <= 0) continue
+    const name = first.slice(0, at).trim()
+    const value = first.slice(at + 1).trim()
+    if (!value) jar.delete(name)
+    else jar.set(name, value)
+  }
+}
+
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504])
 
 /**
@@ -82,6 +102,9 @@ export async function fetchText(url: string, opts: FetchOptions = {}): Promise<H
     cookie,
   } = opts
 
+  const jar = cookieJars.get(new URL(url).origin) ?? new Map<string, string>()
+  cookieJars.set(new URL(url).origin, jar)
+
   if (jitterMs) {
     const [lo, hi] = jitterMs
     await sleep(lo + Math.random() * (hi - lo))
@@ -99,7 +122,8 @@ export async function fetchText(url: string, opts: FetchOptions = {}): Promise<H
       'accept-encoding': 'gzip, deflate, br',
       ...headers,
     }
-    if (cookie) reqHeaders.cookie = cookie
+    const storedCookie = cookieHeader(jar)
+    if (storedCookie || cookie) reqHeaders.cookie = [storedCookie, cookie].filter(Boolean).join('; ')
 
     const ctrl = new AbortController()
     const onAbort = () => ctrl.abort()
@@ -124,6 +148,7 @@ export async function fetchText(url: string, opts: FetchOptions = {}): Promise<H
         Buffer.from(await res.body.arrayBuffer()),
         res.headers['content-encoding'],
       )
+      updateCookies(jar, res.headers['set-cookie'])
 
       if (RETRYABLE_STATUS.has(res.statusCode)) {
         throw new HttpError(`HTTP ${res.statusCode}`, res.statusCode, true)

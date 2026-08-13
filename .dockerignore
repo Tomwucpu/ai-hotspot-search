@@ -1,0 +1,10 @@
+node_modules
+*/node_modules
+web/dist
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.git
+.env
+server/.env
+*.log

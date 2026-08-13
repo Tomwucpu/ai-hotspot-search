@@ -1,0 +1,27 @@
+{
+  "code": 0,
+  "data": {
+    "itemList": [
+      {
+        "itemId": "3456789012345678",
+        "templateMaterial": {
+          "widgetTitle": "DeepSeek V4 Pro 正式发布",
+          "widgetContent": "新模型重点提升复杂推理与工具调用能力。",
+          "publishTime": 1786534200000,
+          "authorName": "36氪未来消费",
+          "statRead": 189856,
+          "statComment": 328,
+          "statPraise": 1200
+        }
+      },
+      {
+        "articleId": "3456789012345679",
+        "title": "AI 创业公司完成新一轮融资",
+        "description": "资金将用于扩大模型训练与企业服务团队。",
+        "publishedAt": "2026-08-12T08:30:00.000Z",
+        "author": { "name": "36氪" },
+        "readCount": 98500
+      }
+    ]
+  }
+}

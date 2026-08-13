@@ -1,0 +1,37 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "numResults": 2,
+    "result": [
+      {
+        "type": "video",
+        "author": "机器之心",
+        "mid": 12345,
+        "title": "<em class=\"keyword\">DeepSeek</em> V4 发布解读",
+        "description": "从模型能力、推理成本和开源生态三个方面解读。",
+        "arcurl": "https://www.bilibili.com/video/BV1M5V4Pro01",
+        "bvid": "BV1M5V4Pro01",
+        "play": "12.3万",
+        "video_review": 842,
+        "favorites": 2310,
+        "like": 9832,
+        "pubdate": 1786534200,
+        "senddate": 1786534200,
+        "tag": "DeepSeek,大模型,人工智能"
+      },
+      {
+        "type": "video",
+        "author": "AI前线",
+        "title": "大模型推理新进展",
+        "description": "包含 DeepSeek 最新模型的实测。",
+        "bvid": "BV1AIHotspot02",
+        "play": 26800,
+        "video_review": "120",
+        "like": "1.2万",
+        "pubdate": 1786447800
+      }
+    ]
+  }
+}

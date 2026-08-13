@@ -2,12 +2,12 @@
 
 关键词驱动的多源热点聚合平台。输入关键词 → 并发抓取多个信息源 → 归一化去重 → 排序展示；也可以把关键词加入关注列表，定时抓取、只在**有新内容时**推送。
 
-当前进度：**M3 已完成**（详见 [PLAN.md](./PLAN.md)）。AI 分析服务与展示服务已接入：检索词扩展、批量评估、流式摘要、成本护栏、FTS5 站内搜索、多维筛选排序和游标无限滚动。**没有 API key 也能用** —— 自动降级为聚合列表 + 规则排序。
+当前进度：**M5 已完成**（详见 [PLAN.md](./PLAN.md)）。七个数据源、AI 分析、展示服务、定时热点闭环、源状态页与 Docker 部署均已接入。**没有 API key 也能用** —— 自动降级为聚合列表 + 规则排序。
 
 ## 环境要求
 
 - **Node ≥ 22.5**（用了内置的 `node:sqlite`，无原生模块、无需编译）
-- 四个数据源全部免费、无需 key
+- 七个数据源全部免费、无需 key；微博仅提供热搜榜，不参与关键词 fan-out
 - AI 分析走 OpenAI 兼容接口，需要 `AI_BASE_URL` + `AI_API_KEY` + `AI_MODEL`（**可选**，不配就降级运行）
 
 ## 启动
@@ -26,6 +26,15 @@ npm run dev           # 后端 :8787 + 前端 :5173
 
 **配置读 `server/.env`**（`dotenv`，`server/src/config.ts` 启动时加载）。系统环境变量 / `export` 的优先级高于 `.env`，无需改动文件即可临时覆盖。`.env` 已被 gitignore，key 不会进仓库。
 
+### Docker
+
+```bash
+cp server/.env.example server/.env   # AI 可选；不配也能运行
+docker compose up -d --build
+```
+
+打开 http://localhost:8787。SQLite 数据保存在命名卷 `hotspot-data`；容器内由 Hono 同端口托管前端、API 与 WebSocket。
+
 ## 数据源
 
 | 源 | 方式 | 语种 | 权威度 | 备注 |
@@ -34,6 +43,9 @@ npm run dev           # 后端 :8787 + 前端 :5173
 | 掘金 | 搜索 API | zh | 0.5 | 需 gzip 解压 |
 | Bing | `format=rss` 端点 | 双语 | 0.4 | 固定 10 条、不支持算子、必须带 `mkt` |
 | arXiv | Atom API | en | 0.9 | 一手论文，慢（15–30s） |
+| B站 | WBI 签名搜索 API | zh | 0.45 | fingerprint + WBI 实测可用；voucher 风控按失败熔断 |
+| 36氪 | gateway 搜索 API | zh | 0.7 | 创投/商业媒体，非公开接口 |
+| 微博 | `ajax/side/hotSearch` | zh | 0.35 | **仅热搜榜**，不支持关键词搜索 |
 
 **Bing 走的是 RSS 而不是爬 HTML** —— 直接请求搜索页 HTML 会返回人机验证页。RSS 端点稳定返回且不触发验证，代价是固定 10 条、翻页和 `site:` 等算子全部失效。详见 `server/src/providers/bing.ts` 的注释。
 
@@ -80,14 +92,14 @@ AI_PRICE_OUTPUT_USD_M=1.1
 ## 测试
 
 ```bash
-npm test                              # 90 个单测（解析器快照 + 管道/展示查询 + AI 层）
+npm test                              # 解析器快照 + 管道/展示查询 + AI/M4/M5 可靠性
 npx tsx test/ai-dryrun.ts             # 打印三次调用的请求体，不发网络请求
 npx tsx test/ai-dryrun.ts --live      # 真的调一次完整链路（会产生费用）
 npx tsx test/ws-smoke.ts Sora         # WS 分阶段推送冒烟（需先起服务端）
 npx tsx test/integration.ts           # 关键词五个决策 + 增量判定验收（需空库）
 ```
 
-解析器快照测试用的是**真实响应 fixture**（`server/test/fixtures/`），专门守「上游改结构时解析器不报错、只安静返回空数组」这个失败模式。每个用例都断言条数 > 0。
+解析器快照测试用响应 fixture（`server/test/fixtures/`）守「上游改结构时解析器不报错、只安静返回空数组」这个失败模式。HN/掘金/Bing/arXiv/微博来自实测响应；B站解析结构已用实时列表验证；36氪因当前出口 TLS 握手失败，fixture 覆盖公开接口的兼容字段形态，仍需在可连通网络做一次现场快照更新。每个用例都断言条数 > 0。
 
 AI 层单测**不发任何网络请求**（setup 里强制 `AI_ENABLED=false`），覆盖的是最容易出静默错误的几处：评分按 idx 回填时的错位、模型漏条/重复 idx/越界 idx、流式 JSON 被切在转义符中间、实时路径与批量路径算分是否一致。要看真实模型输出请用 `ai-dryrun.ts --live`。
 
@@ -98,17 +110,18 @@ server/src/
   config.ts            所有阈值与权重集中在这里
   db/                  schema.sql + node:sqlite 薄封装（可重入事务、boolean 转换、幂等加列）
   http/                HttpClient（UA池/退避/解压/重定向）、令牌桶、熔断器
-  providers/           四个源，解析逻辑与网络请求分离以便单测
+  providers/           七个源，解析逻辑与网络请求分离以便单测
   ai/                  client 可用性与记账、expand 扩展、evaluate 评估、
                        summarize 流式摘要、analyze 编排、batch Batches 通道
   pipeline/            rank 去重与打分、search fan-out 编排、rescore 重算、dto 行↔DTO
   jobs/                SQLite 任务队列 + worker + 调度器
-  services/keywords.ts 关键词五个决策的实现
+  services/            关键词五个决策 + 增量通知持久化与断线补偿
   routes/              Hono + Zod 路由
   ws/hub.ts            WS 连接管理与广播
 web/src/
   pages/SearchPage     WS 流式接收、多维排序、来源筛选、AI 评分原地更新
-  pages/KeywordsPage   关键词表格、行内编辑、批量操作
+  pages/KeywordsPage   完整关键词配置、任务进度、批量操作、软删/永久删除
+  pages/ProvidersPage  源健康、熔断、空结果告警、配额与最近错误
   components/SummaryPanel  摘要逐字显示 + 主题/时间线/相关查询
 ```
 
@@ -132,6 +145,8 @@ search:expanded → search:partial × N → search:ranked（规则分，可以�
 
 **定时抓取只推新增。** `keyword_seen` 按 url_hash 记账，无新增则完全不推送 —— 每 30 分钟重推全量会直接把人逼到关掉这个功能。
 
+**通知先落库再广播。** `keyword_updates` 保存最近 7 天的新增事件。浏览器记录最后确认收到的 `lastSeenAt`，指数退避重连时带回服务端，离线期间错过的更新按时间顺序补推；第一次打开页面只建立基线，不回放全部历史。
+
 **游标分页而非 offset。** AI 评分会异步改写 `score`，offset 分页在翻页过程中会重复或跳过条目。
 
 **可信度是启发式参考，不是事实核查。** LLM 无法验证事实真伪。这里用四个信号做分级，最强的一个是客观的：`dedup_group` 内的独立来源数。UI 必须展示依据，低可信度**不隐藏内容**。
@@ -145,6 +160,9 @@ search:expanded → search:partial × N → search:ranked（规则分，可以�
 ## 已知限制
 
 - Bing 每次查询固定 10 条，且不支持 `site:`、引号等算子
+- B站 fingerprint + WBI 已实测返回搜索列表；部分云机房/出口 IP 仍可能触发匿名 voucher 风控，系统把它记为失败并进入缓存/熔断降级，不会误报“0 条正常”
+- 36氪 gateway 在部分网络环境可能 TLS 握手失败；单源失败不影响其它源
+- 微博只支持热搜榜，不能按关键词检索
 - X/Twitter 暂无可用免费路径（原定的 `site:x.com` 方案因上一条作废）
 - 每源只派一个扩展词，没有「一个关键词多词并搜」——源配额优先
 - 定时任务的 AI 评分最长可能等 24 小时（Batches 的代价）；通知本身不等评分，有新增就立刻推

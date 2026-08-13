@@ -3,6 +3,7 @@ import { config } from '../config.js'
 import { sql, tx, now } from '../db/index.js'
 import { normalizeKeyword } from '../lib/text.js'
 import { providerMap } from '../providers/index.js'
+import { queue, type KeywordJobStatus } from '../jobs/queue.js'
 
 export const createKeywordSchema = z.object({
   text: z.string().min(1).max(120),
@@ -52,9 +53,10 @@ export interface KeywordDto {
   /** 最近一次抓取的新增条数，列表页要展示的徽标 */
   newCount: number
   totalSeen: number
+  job: KeywordJobStatus | null
 }
 
-function toDto(r: KeywordRow): KeywordDto {
+function toDto(r: KeywordRow, job: KeywordJobStatus | null = null): KeywordDto {
   const stats = sql<{ new_count: number }>(
     `SELECT COALESCE(SUM(is_new), 0) AS new_count FROM results
       WHERE run_id = (SELECT id FROM search_runs WHERE keyword_id = ?
@@ -79,6 +81,7 @@ function toDto(r: KeywordRow): KeywordDto {
     updatedAt: r.updated_at,
     newCount: stats?.new_count ?? 0,
     totalSeen: seen?.n ?? 0,
+    job,
   }
 }
 
@@ -90,7 +93,10 @@ export class KeywordConflict extends Error {
 
 function validateProviders(ids: string[] | null | undefined): string[] | null {
   if (!ids || !ids.length) return null
-  const bad = ids.filter((i) => !providerMap.has(i))
+  const bad = ids.filter((i) => {
+    const provider = providerMap.get(i)
+    return !provider || !(provider.capabilities ?? ['search']).includes('search')
+  })
   if (bad.length) throw new Error(`未知数据源：${bad.join(', ')}`)
   return ids
 }
@@ -109,13 +115,14 @@ export const keywords = {
         ORDER BY enabled DESC, updated_at DESC`,
     ).all(...params)
 
-    const dtos = rows.map(toDto)
+    const jobs = queue.keywordStatuses(rows.map((row) => row.id))
+    const dtos = rows.map((row) => toDto(row, jobs.get(row.id) ?? null))
     return opts.tag ? dtos.filter((d) => d.tags.includes(opts.tag!)) : dtos
   },
 
   get(id: number): KeywordDto | null {
-    const r = sql<KeywordRow>(`SELECT * FROM keywords WHERE id = ?`).get(id)
-    return r ? toDto(r) : null
+    const r = sql<KeywordRow>(`SELECT * FROM keywords WHERE id = ? AND deleted_at IS NULL`).get(id)
+    return r ? toDto(r, queue.keywordStatuses([id]).get(id) ?? null) : null
   },
 
   /**
@@ -126,6 +133,7 @@ export const keywords = {
     const textNorm = normalizeKeyword(input.text)
     if (!textNorm) throw new Error('关键词不能为空')
     const providers = validateProviders(input.providers)
+    const tags = cleanTags(input.tags)
 
     return tx(() => {
       const existing = sql<KeywordRow>(
@@ -147,7 +155,7 @@ export const keywords = {
         providers ? JSON.stringify(providers) : null,
         input.notify,
         input.note,
-        JSON.stringify(input.tags),
+        JSON.stringify(tags),
         nextRunAt,
         now(),
         now(),
@@ -180,6 +188,7 @@ export const keywords = {
 
       const nextEnabled = patch.enabled ?? !!cur.enabled
       const nextInterval = patch.intervalMinutes ?? cur.interval_minutes
+      const nextTags = patch.tags === undefined ? undefined : cleanTags(patch.tags)
 
       let nextRunAt = cur.next_run_at
       if (!nextEnabled) {
@@ -212,11 +221,12 @@ export const keywords = {
         patch.notify ?? null,
         patch.note !== undefined ? 1 : 0,
         patch.note ?? null,
-        patch.tags ? JSON.stringify(patch.tags) : null,
+        nextTags !== undefined ? JSON.stringify(nextTags) : null,
         nextRunAt,
         now(),
         id,
       )
+      if (!nextEnabled) queue.cancelPendingKeyword(id)
       return toDto(sql<KeywordRow>(`SELECT * FROM keywords WHERE id = ?`).get(id)!)
     })
   },
@@ -231,6 +241,7 @@ export const keywords = {
       if (!cur) throw new Error('关键词不存在')
 
       if (purge) {
+        queue.cancelPendingKeyword(id)
         // search_runs.keyword_id 是 ON DELETE SET NULL，历史 run 会保留但脱钩；
         // 真正要「连同历史一并清除」就得显式删 run（results 随之级联）。
         sql(`DELETE FROM results WHERE run_id IN (SELECT id FROM search_runs WHERE keyword_id = ?)`).run(id)
@@ -240,6 +251,7 @@ export const keywords = {
         return { purged: true }
       }
 
+      queue.cancelPendingKeyword(id)
       sql(`UPDATE keywords SET deleted_at = ?, enabled = 0, next_run_at = NULL, updated_at = ? WHERE id = ?`).run(
         now(),
         now(),
@@ -265,4 +277,8 @@ export const keywords = {
       return n
     })
   },
+}
+
+function cleanTags(tags: string[]): string[] {
+  return [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))].slice(0, 30)
 }

@@ -89,7 +89,7 @@ export const keywordRoutes = new Hono()
 
     const jobId = queue.enqueue(
       'keyword:run',
-      { keywordId: id, text: kw.text, providers: kw.providers, trigger: 'manual' } satisfies KeywordRunPayload,
+      { keywordId: id, trigger: 'manual' } satisfies KeywordRunPayload,
       { dedupKey: `keyword:${id}` },
     )
     // enqueue 返回 null = 已有同关键词任务在排队，属于正常幂等行为

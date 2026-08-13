@@ -39,6 +39,19 @@ CREATE TABLE IF NOT EXISTS keyword_seen (
   PRIMARY KEY (keyword_id, url_hash)
 ) WITHOUT ROWID;
 
+-- ── 关键词增量通知：WS 断线后按 lastSeenAt 补推 ─────────────────────
+-- 通知先落库再广播。这样进程重启或客户端短暂离线都不会吞掉「有新内容」事件。
+CREATE TABLE IF NOT EXISTS keyword_updates (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  keyword_id   INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
+  keyword_text TEXT    NOT NULL,              -- 事件发生时的名称快照
+  new_count    INTEGER NOT NULL,
+  top_items    TEXT    NOT NULL,              -- json，最多三条
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_keyword_updates_created
+  ON keyword_updates(created_at, id);
+
 -- ── 查询历史（实时查询入口）──────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS queries (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,

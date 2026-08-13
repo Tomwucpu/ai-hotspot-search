@@ -4,6 +4,8 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 import { randomUUID } from 'node:crypto'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { existsSync } from 'node:fs'
 
 import { config } from './config.js'
 import { ensureSchema } from './db/index.js'
@@ -17,6 +19,7 @@ import { startBatchRunner } from './ai/batch.js'
 import { startScheduler, startWorker } from './jobs/worker.js'
 import { hub, type ClientMessage } from './ws/hub.js'
 import { detectLanguage } from './lib/text.js'
+import { currentKeywordUpdateCursor, keywordUpdatesSince } from './services/keywordUpdates.js'
 
 ensureSchema()
 
@@ -39,18 +42,46 @@ const api = app
  */
 app.get(
   '/ws',
-  upgradeWebSocket(() => {
+  upgradeWebSocket((c) => {
     let conn: ReturnType<typeof hub.add> | null = null
+    const rawLastSeenAt = c.req.query('lastSeenAt')
+    const parsedLastSeenAt = rawLastSeenAt === undefined ? null : Number(rawLastSeenAt)
+    const lastSeenAt =
+      parsedLastSeenAt !== null && Number.isFinite(parsedLastSeenAt) && parsedLastSeenAt >= 0
+        ? parsedLastSeenAt
+        : null
 
     return {
       onOpen(_evt, ws) {
-        conn = hub.add(ws)
+        const currentCursor = currentKeywordUpdateCursor()
+        // lastSeenAt 来自浏览器存储，若被损坏成未来时间会永久跳过后续事件，必须钳到服务端游标。
+        const safeLastSeenAt = lastSeenAt === null ? null : Math.min(lastSeenAt, currentCursor)
+        conn = hub.add(ws, safeLastSeenAt)
+        let replayCursor = safeLastSeenAt ?? currentCursor
+        let replayed = 0
+        if (safeLastSeenAt !== null) {
+          const batchSize = Math.max(1, config.keywordReplayLimit)
+          while (true) {
+            const missed = keywordUpdatesSince(replayCursor, batchSize)
+            for (const event of missed) hub.send(conn, event)
+            replayed += missed.length
+            const latest = missed.at(-1)
+            if (!latest || missed.length < batchSize) break
+            replayCursor = latest.createdAt
+          }
+        }
+        conn.lastSeenAt = replayCursor
+        hub.send(conn, {
+          type: 'connection:ready',
+          serverTime: Date.now(),
+          lastSeenAt: replayCursor,
+          replayed,
+        })
       },
 
       async onMessage(evt) {
         if (!conn) return
         conn.alive = true
-        conn.lastSeenAt = Date.now()
 
         let msg: ClientMessage
         try {
@@ -63,6 +94,8 @@ app.get(
           hub.send(conn, { type: 'pong', t: Date.now() })
           return
         }
+
+        if (msg.type === 'pong') return
 
         if (msg.type === 'cancel') {
           conn.inflight.get(msg.requestId)?.abort()
@@ -216,6 +249,12 @@ app.get(
     }
   }),
 )
+
+if (config.webDistPath && existsSync(config.webDistPath)) {
+  app.use('/assets/*', serveStatic({ root: config.webDistPath }))
+  app.get('/favicon.ico', serveStatic({ path: `${config.webDistPath}/favicon.ico` }))
+  app.get('*', serveStatic({ path: `${config.webDistPath}/index.html` }))
+}
 
 const heartbeat = setInterval(() => hub.heartbeat(), 30_000)
 const stopWorker = startWorker()

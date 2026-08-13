@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { api } from '../api'
-import { useWebSocket } from '../hooks/useWebSocket'
+import { useWebSocket, type ConnState } from '../hooks/useWebSocket'
 import { ResultCard } from '../components/ResultCard'
 import { SummaryPanel } from '../components/SummaryPanel'
+import { ActivityIcon, ExternalLinkIcon, LoaderIcon, SearchIcon } from '../components/Icons'
 import {
   SOURCE_LABEL,
   type Credibility,
@@ -15,6 +16,7 @@ import {
   type ServerMessage,
   type SourceStat,
   type Summary,
+  type TrendingItem,
 } from '../types'
 
 const SORT_LABEL: Record<ResultSort, string> = {
@@ -38,7 +40,7 @@ const STATUS_TEXT: Record<string, string> = {
 
 const IMPORTANCE_ORDER: Record<Importance, number> = { critical: 4, high: 3, medium: 2, low: 1 }
 const CRED_ORDER: Record<Credibility, number> = { high: 3, medium: 2, low: 1 }
-const ALL_SOURCES = ['hackernews', 'juejin', 'bing', 'arxiv']
+const ALL_SOURCES = ['hackernews', 'juejin', 'bing', 'arxiv', 'bilibili', '36kr']
 const PAGE_SIZE = 20
 
 interface Expansion {
@@ -68,7 +70,13 @@ const EMPTY_FILTERS: FiltersState = {
   tagsText: '',
 }
 
-export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => void }) {
+export function SearchPage({
+  onMessage,
+  onConnectionState,
+}: {
+  onMessage?: (m: ServerMessage) => void
+  onConnectionState?: (state: ConnState) => void
+}) {
   const [q, setQ] = useState('')
   const [activeQ, setActiveQ] = useState('')
   const [liveItems, setLiveItems] = useState<SearchResultItem[]>([])
@@ -124,6 +132,13 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: !!activeQ,
     staleTime: 0,
+  })
+
+  const trendingQuery = useQuery({
+    queryKey: ['trending'],
+    queryFn: api.trending,
+    staleTime: 5 * 60_000,
+    refetchInterval: 10 * 60_000,
   })
 
   /**
@@ -190,6 +205,8 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
   )
 
   const { state, send } = useWebSocket(handle)
+
+  useEffect(() => onConnectionState?.(state), [onConnectionState, state])
 
   const search = useCallback(
     (raw?: string) => {
@@ -438,12 +455,73 @@ export function SearchPage({ onMessage }: { onMessage?: (m: ServerMessage) => vo
       )}
 
       {!activeQ && (
-        <p className="mt-16 text-center text-sm text-slate-400">
-          输入关键词开始查询。先秒出站内历史，再把实时结果插到顶部；可信度仅供参考。
-        </p>
+        <TrendingPanel
+          items={trendingQuery.data ?? []}
+          loading={trendingQuery.isLoading}
+          error={trendingQuery.isError}
+          onQuery={search}
+          onRetry={() => void trendingQuery.refetch()}
+        />
       )}
     </div>
   )
+}
+
+function TrendingPanel({
+  items,
+  loading,
+  error,
+  onQuery,
+  onRetry,
+}: {
+  items: TrendingItem[]
+  loading: boolean
+  error: boolean
+  onQuery: (query: string) => void
+  onRetry: () => void
+}) {
+  return (
+    <section className="mt-10 overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xl shadow-slate-950/5 dark:border-white/10 dark:bg-slate-900/70">
+      <div className="flex flex-col gap-4 border-b border-slate-200/80 bg-slate-950 px-5 py-6 text-white sm:flex-row sm:items-end sm:justify-between sm:px-7 dark:border-white/10">
+        <div>
+          <p className="text-[0.68rem] font-bold tracking-[0.2em] text-rose-300 uppercase">Weibo realtime</p>
+          <h2 className="mt-2 flex items-center gap-2 text-2xl font-semibold tracking-tight"><ActivityIcon size={22} />微博热搜榜</h2>
+          <p className="mt-2 text-sm text-slate-300">点击话题直接查询多源历史与最新内容；榜单缓存 10 分钟。</p>
+        </div>
+        <p className="text-xs text-slate-400">可信度仅供参考，热度不等于事实重要性</p>
+      </div>
+
+      {loading ? (
+        <div className="grid gap-px bg-slate-200/80 sm:grid-cols-2 dark:bg-white/10">
+          {Array.from({ length: 10 }, (_, index) => <span key={index} className="m4-skeleton h-16" />)}
+        </div>
+      ) : error ? (
+        <div className="grid min-h-48 place-items-center px-5 py-10 text-center">
+          <div><p className="text-sm font-semibold text-slate-800 dark:text-slate-200">热榜暂时不可用</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">其它搜索功能不受影响。</p><button type="button" onClick={onRetry} className="m4-secondary-button mt-4"><LoaderIcon size={16} />重试</button></div>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="grid min-h-48 place-items-center px-5 py-10 text-center text-sm text-slate-500 dark:text-slate-400">当前没有可展示的热搜数据。</div>
+      ) : (
+        <ol className="grid gap-px bg-slate-200/80 sm:grid-cols-2 dark:bg-white/10">
+          {items.slice(0, 12).map((item, index) => (
+            <li key={`${item.sourceId}-${item.url}`} className="group flex min-w-0 items-center gap-3 bg-white px-4 py-3 transition hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/80">
+              <span className={`grid size-8 shrink-0 place-items-center rounded-lg text-sm font-bold tabular-nums ${index < 3 ? 'bg-rose-500 text-white' : 'bg-slate-100 text-slate-500 dark:bg-white/5 dark:text-slate-400'}`}>{index + 1}</span>
+              <button type="button" onClick={() => onQuery(item.title)} className="min-h-11 min-w-0 flex-1 cursor-pointer py-1 text-left">
+                <span className="block truncate text-sm font-semibold text-slate-900 group-hover:text-indigo-600 dark:text-white dark:group-hover:text-indigo-300">{item.title}</span>
+                <span className="mt-0.5 flex items-center gap-2 text-xs text-slate-400"><SearchIcon size={13} />{formatHeat(item.metrics?.views)} 热度</span>
+              </button>
+              <a href={item.url} target="_blank" rel="noopener noreferrer" className="m4-icon-button h-9 min-h-9 w-9 min-w-9" aria-label={`在微博打开 ${item.title}`} title="打开微博话题"><ExternalLinkIcon size={15} /></a>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  )
+}
+
+function formatHeat(value: number | undefined): string {
+  if (!value) return '—'
+  return new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 }
 
 function FilterPanel({

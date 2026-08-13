@@ -7,6 +7,7 @@ import type {
   SearchResultItem,
   Summary,
   Usage,
+  TrendingItem,
 } from './types'
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -26,7 +27,10 @@ export const api = {
     text: string
     intervalMinutes?: number
     enabled?: boolean
+    providers?: string[] | null
+    notify?: boolean
     note?: string | null
+    tags?: string[]
   }) =>
     req<{ item: Keyword; duplicate?: boolean }>('/api/keywords', {
       method: 'POST',
@@ -52,6 +56,8 @@ export const api = {
     req<{ queued: boolean; jobId: number | null }>(`/api/keywords/${id}/run`, { method: 'POST' }),
 
   providers: () => req<{ items: ProviderInfo[] }>('/api/providers').then((r) => r.items),
+
+  trending: () => req<{ items: TrendingItem[] }>('/api/trending').then((r) => r.items),
 
   /** LLM 用量与预算余额。成本护栏要能被看见，否则「今天为什么没有 AI 评分」无从解释 */
   usage: (days = 30) => req<Usage>(`/api/usage?days=${days}`),

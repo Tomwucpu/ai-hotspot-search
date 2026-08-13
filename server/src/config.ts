@@ -38,6 +38,9 @@ export const config = {
   workerPollMs: num(process.env.WORKER_POLL_MS, 1_000),
   workerConcurrency: num(process.env.WORKER_CONCURRENCY, 2),
   schedulerTickMs: num(process.env.SCHEDULER_TICK_MS, 60_000),
+  /** WS 断线补偿只保留近期增量事件；单人自用 7 天足够覆盖常见离线窗口。 */
+  keywordUpdateRetentionMs: num(process.env.KEYWORD_UPDATE_RETENTION_MS, 7 * 24 * 60 * 60_000),
+  keywordReplayLimit: num(process.env.KEYWORD_REPLAY_LIMIT, 100),
 
   /**
    * AI 分析服务（M2，AI 厂商无关化修订）。
@@ -135,4 +138,6 @@ export const config = {
   freshnessHalfLifeHours: num(process.env.FRESHNESS_HALFLIFE_H, 48),
 
   corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:5173',
+  /** 生产容器由同一进程托管 Vite 构建产物；开发环境仍由 Vite dev server 代理。 */
+  webDistPath: process.env.WEB_DIST_PATH ?? '',
 } as const

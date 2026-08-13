@@ -8,11 +8,11 @@ import { enqueueBatchItem } from '../ai/batch.js'
 import { aiAvailable } from '../ai/client.js'
 import { rateLimiter } from '../http/rateLimiter.js'
 import { hub } from '../ws/hub.js'
+import { deleteKeywordUpdatesBefore, recordKeywordUpdate } from '../services/keywordUpdates.js'
+import type { Importance } from '../pipeline/rank.js'
 
 export interface KeywordRunPayload {
   keywordId: number
-  text: string
-  providers?: string[] | null
   trigger: 'scheduled' | 'manual'
 }
 
@@ -21,16 +21,27 @@ type Handler = (payload: unknown, job: Job) => Promise<void>
 const handlers: Record<string, Handler> = {
   'keyword:run': async (raw) => {
     const p = raw as KeywordRunPayload
-    const kw = sql<{ id: number; text: string; notify: number; deleted_at: number | null }>(
-      `SELECT id, text, notify, deleted_at FROM keywords WHERE id = ?`,
+    const kw = sql<{
+      id: number
+      text: string
+      enabled: number
+      notify: number
+      providers: string | null
+      deleted_at: number | null
+    }>(
+      `SELECT id, text, enabled, notify, providers, deleted_at FROM keywords WHERE id = ?`,
     ).get(p.keywordId)
     // 任务排队期间关键词可能被删掉了
     if (!kw || kw.deleted_at) return
+    // 停用后，已经排队但尚未领取的自动任务也不应继续执行；手动触发仍允许。
+    if (p.trigger === 'scheduled' && !kw.enabled) return
+
+    const providers = kw.providers ? (JSON.parse(kw.providers) as string[]) : null
 
     const outcome = await runSearch({
-      q: p.text,
+      q: kw.text,
       trigger: p.trigger,
-      providerIds: p.providers,
+      providerIds: providers,
       keywordId: p.keywordId,
     })
 
@@ -50,32 +61,36 @@ const handlers: Record<string, Handler> = {
     } else {
       await analyzeRun({
         runId: outcome.runId,
-        query: p.text,
+        query: kw.text,
         keywordNorm: outcome.keywordNorm,
         intent: outcome.expansion.intent,
       })
     }
 
     // 无新增就不推送 —— 每 30 分钟重推全量会直接把用户逼到关掉这个功能
-    if (outcome.newCount > 0 && kw.notify) {
+    const current = sql<{ enabled: number; notify: number; text: string }>(
+      `SELECT enabled, notify, text FROM keywords WHERE id = ? AND deleted_at IS NULL`,
+    ).get(p.keywordId)
+    const shouldNotify = p.trigger === 'manual' || !!current?.enabled
+    if (outcome.newCount > 0 && current?.notify && shouldNotify) {
       const top = loadRunResults(outcome.runId)
         .filter((r) => r.is_new)
         .slice(0, 3)
-      hub.broadcast({
-        type: 'keyword:update',
+      const event = recordKeywordUpdate({
         keywordId: p.keywordId,
-        keywordText: kw.text,
+        keywordText: current.text,
         newCount: outcome.newCount,
         topItems: top.map((r) => ({
           title: r.title,
           url: r.url,
           sourceId: r.source_id,
-          importance: r.importance,
+          importance: r.importance as Importance | null,
         })),
       })
+      hub.broadcast(event)
     }
     console.log(
-      `[worker] 关键词「${p.text}」抓取完成：${outcome.results.length} 条，新增 ${outcome.newCount}` +
+      `[worker] 关键词「${kw.text}」抓取完成：${outcome.results.length} 条，新增 ${outcome.newCount}` +
         (useBatch ? '，AI 评估已排入批次' : ''),
     )
   },
@@ -116,6 +131,7 @@ export function startWorker(): () => void {
   const sweeper = setInterval(() => {
     rateLimiter.sweep()
     queue.recoverStale()
+    deleteKeywordUpdatesBefore(now() - config.keywordUpdateRetentionMs)
   }, 60_000)
 
   console.log(`[worker] 启动，${config.workerConcurrency} 个消费槽`)
@@ -131,8 +147,8 @@ export function startWorker(): () => void {
  */
 export function startScheduler(): () => void {
   const tick = () => {
-    const due = sql<{ id: number; text: string; providers: string | null; interval_minutes: number }>(
-      `SELECT id, text, providers, interval_minutes FROM keywords
+    const due = sql<{ id: number; interval_minutes: number }>(
+      `SELECT id, interval_minutes FROM keywords
         WHERE enabled = 1 AND deleted_at IS NULL
           AND next_run_at IS NOT NULL AND next_run_at <= ?`,
     ).all(now())
@@ -143,8 +159,6 @@ export function startScheduler(): () => void {
         'keyword:run',
         {
           keywordId: kw.id,
-          text: kw.text,
-          providers: kw.providers ? (JSON.parse(kw.providers) as string[]) : null,
           trigger: 'scheduled',
         } satisfies KeywordRunPayload,
         { dedupKey: `keyword:${kw.id}` },
